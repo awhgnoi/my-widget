@@ -408,6 +408,8 @@ class Controller(QObject):
         home = self.home()
         if not self.cfg.get("show_bar", True) or home not in self.windows:
             if getattr(self, "bar", None):
+                self.bar.anim.stop()
+                self.bar.want, self.bar._a = False, 0.0
                 self.bar.hide()
             return
         if getattr(self, "bar", None) is None:
@@ -419,6 +421,14 @@ class Controller(QObject):
         th = self.bar_height()
         x = sg.left() + self.bar_gap() if self.geo.side == "left" else sg.right() + 1 - self.bar_gap() - th
         self.bar.place(x, round(top + h / 2 - bl / 2 + self.bar_shift()), th, bl)
+        self.bar_follow()
+
+    def bar_follow(self):
+        """위젯이 나타나 있으면 흰색 막대는 페이드 아웃, 위젯이 없으면 페이드 인."""
+        bar = getattr(self, "bar", None)
+        if bar is None or not self.cfg.get("show_bar", True):
+            return
+        bar.fade(self.shown is None and not self.editor)
 
     def trigger_rect(self, name):
         """화면 옆 가장자리 세로 띠 (위젯 붙인 쪽). 위젯 묶음의 세로 범위만큼만 반응해요."""
@@ -469,6 +479,7 @@ class Controller(QObject):
         return self.sup[1]
 
     def poll(self):
+        self.bar_follow()
         if self.editor:
             return
         pos = QCursor.pos()
