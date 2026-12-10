@@ -399,7 +399,7 @@ class SettingsDialog(QDialog):
         for sp, v in ((self.fi, c["fade_in_ms"]), (self.fo, c["fade_out_ms"])):
             sp.setRange(0, 2000)
             sp.setValue(int(v))
-        UI.row(f2, "마우스 인식 띠 두께(px)", self.trig, "화면 맨 위에서 이 두께만큼 마우스를 대면 나타나요. 가로 범위는 위젯 폭만큼이에요.")
+        UI.row(f2, "마우스 인식 띠 두께(px)", self.trig, "화면 옆 가장자리(위젯을 붙인 쪽)에서 이 두께만큼 마우스를 대면 나타나요. 세로 범위는 위젯 높이만큼이에요.")
         self.sw_bar = UI.Switch()
         self.sw_bar.setChecked(bool(c.get("show_bar", True)))
         UI.row(f2, "화면 위 흰색 안내 막대", self.sw_bar, "위젯을 열 때 마우스를 댈 자리를 흰색 막대로 항상 보여줘요. 클릭은 막대를 그대로 통과해요.")
