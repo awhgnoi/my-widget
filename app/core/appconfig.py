@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     "scale_pct": 100,              # 위 값이 켜져 있을 때 배율(%)
     "show_bar": True,              # 위젯을 여는 자리(화면 맨 위)에 항상 보이는 흰색 바
     "auto_update": False,          # 켜면 아래 저장소에 새 버전이 올라올 때 자동으로 고쳐요
-    "update_repo": "",             # 깃허브 저장소 "아이디/저장소이름" (공개 저장소만)
+    "update_repo": "awhgnoi/my-widget",             # 깃허브 저장소 "아이디/저장소이름" (공개 저장소만)
     "update_branch": "main",
     "update_hours": 6,             # 새 버전을 확인하는 간격(시간)
     "grid_cols": 4,                # 격자 가로 칸 수 (3~6)
