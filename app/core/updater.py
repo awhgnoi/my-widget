@@ -154,10 +154,15 @@ def peek(repo, branch, root=HERE):
 
 
 def restart():
-    """새 프로그램을 띄워요. 윈도우는 run.bat(부품 확인 포함), 그 외는 지금 파이썬으로 main.py."""
+    """새 프로그램을 띄워요. 윈도우는 검은 창 없이 전용 환경의 pythonw 로 2초 뒤에 켜고(지금 프로그램이 끝날 시간을 줘요), 그 외는 지금 파이썬으로 main.py."""
     import subprocess
-    if sys.platform.startswith("win") and (HERE / "run.bat").exists():
-        subprocess.Popen(["cmd", "/c", "start", "", str(HERE / "run.bat")], cwd=str(HERE), close_fds=True)
+    pyw = HERE / ".venv" / "Scripts" / "pythonw.exe"
+    if sys.platform.startswith("win") and pyw.exists():
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        cmd = 'ping -n 3 127.0.0.1 >nul & start "" "%s" "%s"' % (pyw, HERE / "main.py")
+        subprocess.Popen(["cmd", "/c", cmd], cwd=str(HERE), close_fds=True, creationflags=flags)
+    elif sys.platform.startswith("win") and (HERE / "run.bat").exists():
+        subprocess.Popen(["cmd", "/c", "start", "/min", "", str(HERE / "run.bat")], cwd=str(HERE), close_fds=True)
     else:
         subprocess.Popen([sys.executable, str(HERE / "main.py")], cwd=str(HERE), close_fds=True)
 
