@@ -277,6 +277,7 @@ class SettingsDialog(QDialog):
 
     def on_peek(self, res):
         try:
+            self.ctl.updater.set_available(res)
             self.upd_status.setText(res.get("msg", ""))
             self.upd_go.setEnabled(res.get("status") == "available")
         except RuntimeError:                                 # 설정 창이 이미 닫힌 경우
