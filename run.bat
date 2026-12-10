@@ -13,13 +13,14 @@ if not exist ".venv\Scripts\python.exe" (
   echo 전용 환경을 만드는 중... (%PYCMD%)
   %PYCMD% -m venv .venv
 )
-".venv\Scripts\python.exe" -m pip install -r requirements.txt -q
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt -q
 if errorlevel 1 (
   echo.
   echo 부품 설치에 실패했어요. README.md 의 "설치가 안 될 때"를 확인해 주세요.
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" -m pip install hidapi -q
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check hidapi -q
 if errorlevel 1 echo (로지텍 배터리용 hidapi 설치 실패 - 해당 기능만 꺼집니다. 위젯은 계속 실행합니다)
 start "" ".venv\Scripts\pythonw.exe" main.py
+exit
