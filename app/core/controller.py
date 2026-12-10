@@ -532,7 +532,7 @@ class Controller(QObject):
         UI.style_menu(m)
         acts = {}
         if kind == "apps":                                           # 프로그램 목록 위젯: 맨 위에서 바로 파일 추가
-            acts[m.addAction("프로그램 파일 추가…")] = ("add_app",)
+            acts[m.addAction("프로그램 추가…")] = ("add_app",)
             m.addSeparator()
         if kind in WS.SCHEMA:
             acts[m.addAction(f"{LS.NAMES[kind]} 설정")] = ("widget", kind)
@@ -579,32 +579,25 @@ class Controller(QObject):
             QApplication.quit()
 
     def add_app_files(self):
-        """프로그램 목록 위젯에서 오른쪽 클릭 > 프로그램 파일 추가: 파일을 골라 바로 목록에 넣어요 (이미 있는 것은 건너뜀)."""
+        """프로그램 목록 위젯에서 우클릭 > 프로그램 추가: 설정의 '시작 메뉴에서 추가'와 같은 창을 맨 앞에 띄워요 (이미 있는 것은 나오지 않음)."""
         import copy
-        from PySide6.QtWidgets import QFileDialog
-        from settings_apps import norm_path
-        self.menu_open = True                                  # 파일 선택 창이 떠 있는 동안 위젯이 내려가지 않게
+        from settings_apps import ShortcutPicker
+        self.menu_open = True                                  # 창이 떠 있는 동안 위젯이 내려가지 않게
         try:
-            paths = QFileDialog.getOpenFileNames(None, "추가할 프로그램 선택 (여러 개 선택 가능)")[0]
+            dlg = ShortcutPicker(None, [a.get("path", "") for a in self.cfg["apps"]])
+            dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            ok = dlg.exec()
+            picked = list(dlg.picked) if ok else []
         finally:
             self.menu_open = False
             self.last_active = time.monotonic()
-        if not paths:
+        if not picked:
             return 0
         cfg = copy.deepcopy(self.cfg)
-        have = {norm_path(a.get("path", "")) for a in cfg["apps"]}
-        added = 0
-        for p in paths:
-            if norm_path(p) in have:
-                continue
-            have.add(norm_path(p))
-            cfg["apps"].append({"name": os.path.splitext(os.path.basename(p))[0], "path": p})
-            added += 1
-        if added:
-            self.apply_config(cfg)
-        else:
-            self.notify("프로그램 추가", "이미 목록에 있는 파일이에요.")
-        return added
+        for name, path in picked:
+            cfg["apps"].append({"name": name, "path": path})
+        self.apply_config(cfg)
+        return len(picked)
 
     def make_tray(self):
         pm = QPixmap(64, 64)
