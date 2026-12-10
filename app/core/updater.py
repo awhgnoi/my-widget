@@ -162,7 +162,7 @@ def restart():
         cmd = 'ping -n 3 127.0.0.1 >nul & start "" "%s" "%s"' % (pyw, HERE / "main.py")
         subprocess.Popen(["cmd", "/c", cmd], cwd=str(HERE), close_fds=True, creationflags=flags)
     elif sys.platform.startswith("win") and (HERE / "run.bat").exists():
-        subprocess.Popen(["cmd", "/c", "start", "/min", "", str(HERE / "run.bat")], cwd=str(HERE), close_fds=True)
+        subprocess.Popen(["cmd", "/c", "start", "/min", "", "cmd", "/c", str(HERE / "run.bat")], cwd=str(HERE), close_fds=True)
     else:
         subprocess.Popen([sys.executable, str(HERE / "main.py")], cwd=str(HERE), close_fds=True)
 
