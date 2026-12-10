@@ -186,6 +186,11 @@ class AutoUpdater(QObject):
         super().__init__(ctl)
         from PySide6.QtCore import QTimer
         self.ctl, self.worker = ctl, None
+        self.available = False                 # 새 버전이 있는지 (오른쪽 클릭 메뉴의 '업데이트' 항목이 쓰는 값)
+        self.watch = QTimer(self)              # 설정과 상관없이 읽기만 하는 확인 (30분마다)
+        self.watch.timeout.connect(self.refresh_available)
+        self.watch.start(30 * 60 * 1000)
+        QTimer.singleShot(8000, self.refresh_available)
         self.timer = QTimer(self)
         self.timer.timeout.connect(lambda: self.run(False))
         QTimer.singleShot(20000, lambda: self.run(False))
@@ -196,6 +201,13 @@ class AutoUpdater(QObject):
         self.timer.stop()
         if c.get("auto_update") and c.get("update_repo"):
             self.timer.start(max(1, int(c.get("update_hours", 6))) * 3600 * 1000)
+
+    def set_available(self, res):
+        self.available = res.get("status") == "available"
+
+    def refresh_available(self):
+        """새 버전이 있는지 조용히 확인해 self.available 에 기록해요 (아무것도 바꾸지 않아요)."""
+        return self.peek(self.set_available)
 
     def peek(self, callback):
         """새 버전이 있는지만 확인해서 callback(결과) 로 알려 줘요."""
@@ -220,6 +232,8 @@ class AutoUpdater(QObject):
         return True
 
     def _done(self, res):
+        if res.get("status") in ("updated", "same"):
+            self.available = False
         self.finished.emit(res)
         if res.get("status") == "updated":
             self.ctl.notify("업데이트", res["msg"] + ". 잠시 뒤 다시 시작해요." + (" (부품 목록이 바뀌어 run.bat 이 설치를 새로 확인해요)" if res.get("req") else ""))

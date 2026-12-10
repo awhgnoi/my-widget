@@ -571,6 +571,11 @@ class Controller(QObject):
         acts[m.addAction("전체 설정")] = ("settings",)
         acts[m.addAction("위치 설정")] = ("edit", "full")
         acts[m.addAction("종료")] = ("quit",)
+        m.addSeparator()
+        up = m.addAction("업데이트 받기 (새 버전 있음)" if self.updater.available else "업데이트 (최신 상태)")
+        up.setEnabled(bool(self.updater.available))
+        acts[up] = ("update",)
+        self.updater.refresh_available()                              # 다음에 열 때를 위해 조용히 다시 확인
         self.menu_open = True
         try:
             a = m.exec(gpos)
@@ -598,6 +603,8 @@ class Controller(QObject):
             self.refresh_all()
         elif k[0] == "quit":
             QApplication.quit()
+        elif k[0] == "update":
+            self.check_update_now()
 
     def add_app_files(self):
         """프로그램 목록 위젯에서 우클릭 > 프로그램 추가: 설정의 '시작 메뉴에서 추가'와 같은 창을 맨 앞에 띄워요 (이미 있는 것은 나오지 않음)."""
