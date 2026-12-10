@@ -432,7 +432,7 @@ class CalendarView(BaseView):
         x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
         head_h, dow_h = 20.0, 15.0
         weeks = calendar.Calendar(firstweekday=self.first_weekday()).monthdayscalendar(self.year, self.month)
-        ROW_MAX = 26.0                                   # 날짜 줄 간격은 조금 좁게
+        ROW_MAX = 34.0                                   # 날짜 줄 사이를 넉넉하게 (칸이 크면 더 벌어져요)
         rh = row_h if row_h else min((h - head_h - dow_h - 10.0) / len(weeks), ROW_MAX)
         extra = max(0.0, h - head_h - dow_h - 10.0 - rh * len(weeks)) if not row_h else 0.0
         gap = 10.0 + min(extra * 0.5, 16.0)               # 제목과 요일 줄 사이는 넉넉히
@@ -450,7 +450,7 @@ class CalendarView(BaseView):
             col = T.sun if name == "일" else T.sat if name == "토" else T.text2
             draw_text(p, QRectF(x + i * cw, y + head_h + gap, cw, dow_h), name, 11, col, True, Qt.AlignCenter)
         today = date.today()
-        num = 11 if rh < 20 else 12 if rh < 25 else 13
+        num = 11 if rh < 20 else 12 if rh < 25 else 13 if rh < 31 else 14
         top = y + head_h + gap + dow_h
         for r, week in enumerate(weeks):
             for c, d in enumerate(week):
