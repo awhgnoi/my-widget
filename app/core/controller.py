@@ -380,7 +380,18 @@ class Controller(QObject):
             open_app(self.cfg["app_paths"]["calendar"], ["카카오", "kakao", "톡캘린더", "캘린더"], "https://calendar.kakao.com")
 
     # ───────────── 마우스 인식 띠 ─────────────
-    BAR_GAP = 5                                    # 화면 가장자리에서 흰색 막대까지 띄운 거리(px)
+    def bar_gap(self):
+        """화면 가장자리에서 흰색 막대까지 띄운 거리(px). 설정 > 위치·크기에서 바꿔요 (기본 10)."""
+        try:
+            return max(0, min(200, int(self.cfg.get("bar_gap", 10))))
+        except (TypeError, ValueError):
+            return 10
+
+    def bar_shift(self):
+        try:
+            return max(-2000, min(2000, int(self.cfg.get("bar_shift", 0))))
+        except (TypeError, ValueError):
+            return 0
 
     def bar_height(self):
         """막대 두께(px)."""
@@ -406,13 +417,13 @@ class Controller(QObject):
         top, h = self.card_span(win)
         bl = round(h * 2 / 3)
         th = self.bar_height()
-        x = sg.left() + self.BAR_GAP if self.geo.side == "left" else sg.right() + 1 - self.BAR_GAP - th
-        self.bar.place(x, round(top + h / 2 - bl / 2), th, bl)
+        x = sg.left() + self.bar_gap() if self.geo.side == "left" else sg.right() + 1 - self.bar_gap() - th
+        self.bar.place(x, round(top + h / 2 - bl / 2 + self.bar_shift()), th, bl)
 
     def trigger_rect(self, name):
         """화면 옆 가장자리 세로 띠 (위젯 붙인 쪽). 위젯 묶음의 세로 범위만큼만 반응해요."""
         w = self.windows[name]
-        g = max(int(self.cfg["trigger_height"]), (self.BAR_GAP + self.bar_height()) if self.cfg.get("show_bar", True) else 0)
+        g = max(int(self.cfg["trigger_height"]), (self.bar_gap() + self.bar_height()) if self.cfg.get("show_bar", True) else 0)
         sg = self.geo.screen.geometry()
         top, h = self.card_span(w)
         x = sg.left() if self.geo.side == "left" else sg.right() + 1 - g
