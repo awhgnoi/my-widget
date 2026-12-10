@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
-from PySide6.QtCore import QObject, QRect, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
@@ -32,6 +32,16 @@ class AppVolPoller(QObject):
 
     def refresh(self):
         threading.Thread(target=lambda: self.done.emit(media.list_app_sessions()), daemon=True).start()
+
+
+class LeftOnlyMenu(QMenu):
+    """왼쪽 버튼으로만 항목이 실행되는 메뉴."""
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            e.ignore()
+            return
+        super().mouseReleaseEvent(e)
 
 
 class Controller(QObject):
@@ -610,7 +620,7 @@ class Controller(QObject):
         p.end()
         tray = QSystemTrayIcon(QIcon(pm))
         tray.setToolTip("오른쪽 위젯")
-        m = QMenu()
+        m = LeftOnlyMenu()
         UI.style_menu(m)
         m.addAction("항상 보이기 / 해제", lambda: self.toggle_pin("full"))
         m.addAction("전체 설정", self.open_settings)
@@ -619,8 +629,15 @@ class Controller(QObject):
         m.addAction("업데이트 확인", self.check_update_now)
         m.addSeparator()
         m.addAction("종료", QApplication.quit)
-        tray.setContextMenu(m)
-        tray.activated.connect(lambda r: self.open_settings() if r == QSystemTrayIcon.DoubleClick else None)
+        def _on_tray(r):
+            if r == QSystemTrayIcon.DoubleClick:
+                self.open_settings()
+            elif r == QSystemTrayIcon.Context:
+                # 우클릭 뗄 때 메뉴 항목이 눌리지 않도록 커서에서 조금 떨어뜨려 연다
+                pos = QCursor.pos()
+                h = m.sizeHint().height()
+                m.popup(QPoint(pos.x() + 6, pos.y() - h - 6))
+        tray.activated.connect(_on_tray)
         self._tray_menu = m
         tray.show()
         return tray
