@@ -1,0 +1,502 @@
+"""설정 창 (탭: 일반 / 위치·크기 / 날씨 장소 / 캘린더 / 연결·앱 / 위젯별 / 상태 점검 / 백업).
+위젯 하나하나의 세부 설정은 위젯 위에서 오른쪽 클릭 → '… 설정' 으로 열어요."""
+import copy
+import json
+import sys
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import (QCheckBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
+                               QVBoxLayout, QWidget, QFileDialog)
+
+import calendar_sync
+import guard
+import layout_store as LS
+import ui_style as UI
+import widget_settings as WS
+from appconfig import DEFAULT_CONFIG, from_raw
+from common import BASE, load_json
+from settings_apps import AppsTab
+from settings_cals import CalendarsTab
+from settings_gallery import GalleryTab
+from settings_places import PlacesTab
+from settings_status import BackupTab, StatusTab
+
+
+# ───────────── 윈도우 시작 시 자동 실행 ─────────────
+def autostart_key():
+    import winreg
+    return winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
+
+
+def is_autostart():
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        winreg.QueryValueEx(autostart_key(), "TopRightWidget")
+        return True
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def set_autostart(on):
+    if sys.platform != "win32":
+        return
+    import winreg
+    k = autostart_key()
+    if on:
+        exe = sys.executable.replace("python.exe", "pythonw.exe")
+        winreg.SetValueEx(k, "TopRightWidget", 0, winreg.REG_SZ, f'"{exe}" "{BASE / "main.py"}"')
+    else:
+        try:
+            winreg.DeleteValue(k, "TopRightWidget")
+        except OSError:
+            pass
+
+
+def scrolled(page):
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    sa.setWidget(page)
+    return sa
+
+
+def hline():
+    ln = QFrame()
+    ln.setFrameShape(QFrame.HLine)
+    ln.setStyleSheet("color: rgba(128,128,128,0.25);")
+    return ln
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, ctl):
+        super().__init__()
+        self.ctl = ctl
+        cfg = copy.deepcopy(ctl.cfg)
+        self.profiles = cfg["profiles"]
+        self.stored = set()               # 화면에서 읽어 저장한 프로필 키 (장소 번호가 '지금 목록' 기준인 것들)
+        self.cur_key = None
+        self.dplace_id = None
+        self.setWindowTitle("위젯 설정")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        UI.apply(self)
+        self.resize(800, 680)
+        self.places_tab = PlacesTab(cfg)
+        self.cals_tab = CalendarsTab()
+        self.apps_tab = AppsTab(cfg)
+        self.status_tab = StatusTab(ctl)
+        self.backup_tab = BackupTab(ctl, self)
+        self.backup_tab.restored.connect(self.accept)
+        tabs = QTabWidget()
+        tabs.addTab(scrolled(self.tab_general(cfg)), "일반")
+        tabs.addTab(scrolled(self.tab_pos(cfg)), "위치·크기")
+        tabs.addTab(scrolled(self.places_tab), "날씨 장소")
+        tabs.addTab(scrolled(self.cals_tab), "캘린더")
+        tabs.addTab(scrolled(self.apps_tab), "연결·앱")
+        tabs.addTab(scrolled(GalleryTab(ctl)), "크기별 모양")
+        tabs.addTab(self.status_tab, "상태 점검")
+        tabs.addTab(self.backup_tab, "백업")
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
+        row = QHBoxLayout()
+        self.note = QLabel()
+        self.note.setProperty("hint", True)
+        cancel, apply_btn, ok = QPushButton("취소"), QPushButton("적용"), UI.primary(QPushButton("확인"))
+        cancel.clicked.connect(self.reject)
+        apply_btn.clicked.connect(self.apply_)
+        ok.clicked.connect(self.ok)
+        row.addWidget(self.note, 1)
+        row.addWidget(cancel)
+        row.addWidget(apply_btn)
+        row.addWidget(ok)
+        lay.addLayout(row)
+        # 값을 바꾸면 잠깐 뒤에 바로 위젯에 반영해요 (확인을 누르지 않아도 돼요)
+        self.live = QTimer(self)
+        self.live.setSingleShot(True)
+        self.live.setInterval(350)
+        self.live.timeout.connect(self.live_apply)
+        for i in (0, 1):
+            page = tabs.widget(i).widget()
+            for c in page.findChildren(QComboBox):
+                c.currentIndexChanged.connect(self.live.start)
+            for c in page.findChildren(QSpinBox) + page.findChildren(QDoubleSpinBox):
+                c.valueChanged.connect(self.live.start)
+            for c in page.findChildren(QSlider):
+                c.valueChanged.connect(self.live.start)
+            for c in page.findChildren(QCheckBox):
+                c.toggled.connect(self.live.start)
+            for c in page.findChildren(QLineEdit):
+                c.textEdited.connect(self.live.start)
+            for c in page.findChildren(QPlainTextEdit):
+                c.textChanged.connect(self.live.start)
+            for c in page.findChildren(UI.ColorButton):
+                c.changed.connect(self.live.start)
+
+    def live_apply(self):
+        try:
+            self.apply_()
+            UI.apply(self)
+        except Exception as exc:                                # noqa: BLE001
+            print("즉시 반영 실패:", exc)
+
+    # ───────────── 일반 ─────────────
+    def tab_general(self, c):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        f = UI.left_form()
+        lay.addWidget(UI.title("모양"))
+        self.theme = QComboBox()
+        for v, t in (("auto", "자동 (윈도우 설정을 따라가요)"), ("light", "라이트"), ("dark", "다크")):
+            self.theme.addItem(t, v)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(c["theme"])))
+        self.accent_mode = QComboBox()
+        for v, t in (("auto", "기본 파랑 (라이트·다크 같은 색)"), ("windows", "윈도우 강조 색"), ("custom", "직접 고르기")):
+            self.accent_mode.addItem(t, v)
+        acc = c.get("accent", "auto")
+        self.accent_pick = UI.ColorButton(acc if acc.startswith("#") else "", "#0a84ff")
+        self.accent_mode.setCurrentIndex(max(0, self.accent_mode.findData(acc if acc in ("auto", "windows") else "custom")))
+        self.accent_mode.currentIndexChanged.connect(self.on_accent_mode)
+        arow = QHBoxLayout()
+        arow.addWidget(self.accent_mode, 1)
+        arow.addWidget(self.accent_pick)
+        arow.setContentsMargins(0, 0, 0, 0)
+        ahost = QWidget()
+        ahost.setLayout(arow)
+        self.on_accent_mode()
+        self.sw_panel = UI.Switch()
+        self.sw_panel.setChecked(bool(c.get("panel_background", True)))
+        self.sw_shadow = UI.Switch()
+        self.sw_shadow.setChecked(bool(c.get("shadow", True)))
+        self.opacity = QSlider(Qt.Horizontal)
+        self.opacity.setRange(10, 100)
+        self.opacity.setValue(int(round(float(c["background_opacity"]) * 100)))
+        self.opacity_label = QLabel(f"{self.opacity.value()}%")
+        self.opacity.valueChanged.connect(lambda v: self.opacity_label.setText(f"{v}%"))
+        orow = QHBoxLayout()
+        orow.addWidget(self.opacity, 1)
+        orow.addWidget(self.opacity_label)
+        orow.setContentsMargins(0, 0, 0, 0)
+        ohost = QWidget()
+        ohost.setLayout(orow)
+        f.addRow("테마", self.theme)
+        f.addRow("강조 색", ahost)
+        f.addRow("박스 묶음 뒤 배경", self.sw_panel)
+        f.addRow("뒤쪽 부드러운 그림자", self.sw_shadow)
+        UI.row(f, "박스 배경 불투명도", ohost, "낮출수록 박스 뒤가 비쳐요. '박스 묶음 뒤 배경'이 켜져 있으면 뒤가 뿌옇게 깔려 있어서 변화가 작게 보여요. 뚜렷하게 보려면 그 배경을 끄세요.")
+        lay.addLayout(f)
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("나타나는 방식"))
+        f2 = UI.left_form()
+        self.pos = QComboBox()
+        self.pos.addItem("항상 1페이지부터", "first")
+        self.pos.addItem("마지막에 보던 페이지 기억", "remember")
+        self.pos.setCurrentIndex(0 if c["page_on_show"] == "first" else 1)
+        f2.addRow("나타날 때 페이지", self.pos)
+        lay.addLayout(f2)
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("작업 중 오작동 방지"))
+        s = c.get("suppress", {})
+        f3 = UI.left_form()
+        self.sw_full_screen = UI.Switch()
+        self.sw_full_screen.setChecked(bool(s.get("fullscreen", True)))
+        self.sup_apps = QPlainTextEdit("\n".join(s.get("apps", [])))
+        self.sup_apps.setFixedHeight(64)
+        self.sup_apps.setPlaceholderText("예: game.exe")
+        self.sup_key = QComboBox()
+        for v, t in (("none", "누르지 않아도 나타나요"), ("ctrl", "Ctrl 키를 누른 채로 올릴 때만"), ("shift", "Shift 키를 누른 채로 올릴 때만"), ("alt", "Alt 키를 누른 채로 올릴 때만")):
+            self.sup_key.addItem(t, v)
+        self.sup_key.setCurrentIndex(max(0, self.sup_key.findData(s.get("require_key", "none"))))
+        UI.row(f3, "전체 화면이면 띄우지 않기", self.sw_full_screen, "영상·게임·발표처럼 마우스가 있는 모니터를 꽉 채운 프로그램이 앞에 있을 때예요.")
+        UI.row(f3, "띄우지 않을 프로그램", self.sup_apps, "실행 파일 이름을 한 줄에 하나씩 적어요. 그 프로그램이 앞에 있으면 위젯이 나오지 않아요.")
+        f3.addRow("나타나게 하려면", self.sup_key)
+        lay.addLayout(f3)
+        lay.addWidget(UI.hint("이 기능은 윈도우에서만 동작하고, 실제 동작은 확인 불가예요. 위젯이 안 나오면 여기를 끄고, '상태 점검' 탭에서 앞 창 판정을 확인하세요."))
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("시작"))
+        f4 = UI.left_form()
+        self.auto = UI.Switch()
+        self.auto.setChecked(is_autostart())
+        f4.addRow("윈도우 시작할 때 자동 실행", self.auto)
+        lay.addLayout(f4)
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("자동 업데이트"))
+        f5 = UI.left_form()
+        self.sw_upd = UI.Switch()
+        self.sw_upd.setChecked(bool(c.get("auto_update", False)))
+        self.upd_repo = QLineEdit(str(c.get("update_repo", "")))
+        self.upd_repo.setPlaceholderText("사용자이름/저장소이름")
+        self.upd_branch = QLineEdit(str(c.get("update_branch", "main")))
+        self.upd_hours = QSpinBox()
+        self.upd_hours.setRange(1, 168)
+        self.upd_hours.setValue(int(c.get("update_hours", 6)))
+        f5.addRow("자동으로 업데이트", self.sw_upd)
+        UI.row(f5, "GitHub 저장소", self.upd_repo, "공개(public) 저장소만 돼요. 저장소에는 개인 주소·설정 파일을 올리지 마세요. (예: honggildong/my-widget)")
+        f5.addRow("브랜치", self.upd_branch)
+        f5.addRow("확인 간격(시간)", self.upd_hours)
+        lay.addLayout(f5)
+        self.upd_status = QLabel("")
+        self.upd_status.setProperty("hint", True)
+        self.upd_status.setWordWrap(True)
+        urow = QHBoxLayout()
+        ub = QPushButton("지금 확인하고 업데이트")
+        ub.clicked.connect(self.update_now)
+        urow.addWidget(ub)
+        urow.addStretch(1)
+        lay.addLayout(urow)
+        lay.addWidget(self.upd_status)
+        lay.addWidget(UI.hint("처음 켠 뒤 첫 확인은 현재 상태를 기준으로 기록만 해요. 그 다음부터 저장소에 새 커밋이 생기면 코드만 바꾸고 다시 시작해요. 내 설정·일정 주소·배치 파일은 건드리지 않고, 바뀌기 전 파일은 backups 폴더에 남아요."))
+        lay.addStretch(1)
+        return w
+
+    def update_now(self):
+        import updater
+        repo, br = self.upd_repo.text().strip(), self.upd_branch.text().strip() or "main"
+        if not updater.valid_repo(repo):
+            self.upd_status.setText("저장소 이름을 '사용자/저장소' 모양으로 적어 주세요.")
+            return
+        self.ctl.cfg["update_repo"], self.ctl.cfg["update_branch"] = repo, br
+        self.upd_status.setText("확인하는 중이에요…")
+        if not self.ctl.updater.run(True):
+            self.upd_status.setText("이미 확인하는 중이에요.")
+            return
+        self.ctl.updater.finished.connect(lambda r: self.upd_status.setText(r.get("msg", "")), Qt.SingleShotConnection)
+
+    def on_accent_mode(self):
+        self.accent_pick.setEnabled(self.accent_mode.currentData() == "custom")
+
+    # ───────────── 위치·크기 ─────────────
+    def prof_default(self):
+        return {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0, "side": "right"}
+
+    def mon_key(self):
+        scr = QApplication.screens()
+        i = self.monitor.currentIndex() - 1
+        s = scr[i] if 0 <= i < len(scr) else QApplication.primaryScreen()
+        return f"{s.geometry().width()}x{s.geometry().height()}"
+
+    def tab_pos(self, c):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addWidget(UI.title("위치·크기"))
+        f = UI.left_form()
+        self.monitor = QComboBox()
+        self.monitor.addItem("주 모니터")
+        screens = QApplication.screens()
+        for i, s in enumerate(screens):
+            self.monitor.addItem(f"{i}번 모니터 ({s.geometry().width()}x{s.geometry().height()})")
+        self.monitor.setCurrentIndex(c["monitor"] + 1 if 0 <= c["monitor"] < len(screens) else 0)
+        f.addRow("위젯을 띄울 모니터", self.monitor)
+        self.prof_label = QLabel()
+        f.addRow("해상도 프로필", self.prof_label)
+        self.mr, self.mt = QSpinBox(), QSpinBox()
+        for sp in (self.mr, self.mt):
+            sp.setRange(0, 600)
+            sp.setSingleStep(5)
+        self.scale_auto = QCheckBox("자동 (해상도에 맞춤)")
+        self.scale_pct = QSpinBox()
+        self.scale_pct.setRange(50, 300)
+        self.scale_pct.setSingleStep(5)
+        self.scale_pct.setSuffix(" %")
+        self.scale_auto.toggled.connect(lambda on: self.scale_pct.setEnabled(not on))
+        sc_box = QWidget()
+        sc_l = QHBoxLayout(sc_box)
+        sc_l.setContentsMargins(0, 0, 0, 0)
+        sc_l.addWidget(self.scale_auto)
+        sc_l.addWidget(self.scale_pct)
+        sc_l.addStretch(1)
+        self.dplace = QComboBox()
+        self.side = QComboBox()
+        self.side.addItem("오른쪽", "right")
+        self.side.addItem("왼쪽", "left")
+        f.addRow("위젯을 붙일 쪽", self.side)
+        f.addRow("옆 여백(px)", self.mr)
+        f.addRow("위쪽 여백(px)", self.mt)
+        UI.row(f, "크기 배율", sc_box, "자동은 화면의 긴 쪽 ÷ 1920 이라서, 세로로 돌린 모니터도 같은 해상도의 가로 모니터와 같은 크기로 보여요. 직접 정하면 5% 단위로 바뀌어요.")
+        f.addRow("처음 보여줄 날씨 장소", self.dplace)
+        lay.addLayout(f)
+        lay.addWidget(UI.hint("위 값들은 해상도(예: 1920x1080, 1080x1920)별로 따로 저장돼요. 모니터를 세로로 돌리면 해상도가 가로세로 바뀐 새 프로필이 생겨요. 회사·집 모니터가 다르면 각각 열어서 맞추세요."))
+        lay.addWidget(hline())
+        lay.addWidget(UI.title("격자와 애니메이션"))
+        fg = UI.left_form()
+        self.gcols, self.grows = QSpinBox(), QSpinBox()
+        self.gcols.setRange(3, 6)
+        self.grows.setRange(6, 16)
+        self.gcols.setValue(int(c.get("grid_cols", 4)))
+        self.grows.setValue(int(c.get("grid_rows", 11)))
+        self.fps = QSpinBox()
+        self.fps.setRange(30, 144)
+        self.fps.setValue(int(c.get("anim_fps", 120)))
+        self.ranim = QSpinBox()
+        self.ranim.setRange(0, 1000)
+        self.ranim.setSingleStep(20)
+        self.ranim.setValue(int(c.get("resize_anim_ms", 220)))
+        UI.row(fg, "격자 가로 칸 수", self.gcols, "3~6. 바꾸면 칸에 맞춰 박스가 줄거나 옮겨져요 (위치 설정에서 다시 다듬을 수 있어요).")
+        UI.row(fg, "격자 세로 칸 수", self.grows, "6~16. 줄이면 아래쪽 박스가 위로 올라와요.")
+        UI.row(fg, "애니메이션 부드러움(초당)", self.fps, "높을수록 부드러워요 (30~144). 모니터 주사율보다 높일 필요는 없어요.")
+        UI.row(fg, "크기 바뀔 때 늘어나는 시간(ms)", self.ranim, "위치 설정에서 박스 크기를 바꿀 때 늘어나는 애니메이션 시간이에요. 0 이면 바로 바뀌어요.")
+        lay.addLayout(fg)
+        lay.addWidget(hline())
+        lay.addWidget(UI.title("나타나고 사라지기"))
+        f2 = UI.left_form()
+        self.trig = QSpinBox()
+        self.trig.setRange(2, 200)
+        self.trig.setValue(int(c["trigger_height"]))
+        self.hd = QDoubleSpinBox()
+        self.hd.setRange(0, 10)
+        self.hd.setSingleStep(0.1)
+        self.hd.setValue(float(c["hide_delay_sec"]))
+        self.fi, self.fo = QSpinBox(), QSpinBox()
+        for sp, v in ((self.fi, c["fade_in_ms"]), (self.fo, c["fade_out_ms"])):
+            sp.setRange(0, 2000)
+            sp.setValue(int(v))
+        UI.row(f2, "마우스 인식 띠 두께(px)", self.trig, "화면 맨 위에서 이 두께만큼 마우스를 대면 나타나요. 가로 범위는 위젯 폭만큼이에요.")
+        self.sw_bar = UI.Switch()
+        self.sw_bar.setChecked(bool(c.get("show_bar", True)))
+        UI.row(f2, "화면 위 흰색 안내 막대", self.sw_bar, "위젯을 열 때 마우스를 댈 자리를 흰색 막대로 항상 보여줘요. 클릭은 막대를 그대로 통과해요.")
+        f2.addRow("사라지기까지 기다림(초)", self.hd)
+        f2.addRow("나타나는 시간(ms, 0=바로)", self.fi)
+        f2.addRow("사라지는 시간(ms, 0=바로)", self.fo)
+        lay.addLayout(f2)
+        lay.addStretch(1)
+        self.cur_key = self.mon_key()
+        self.refill_places()
+        self.load_prof()
+        self.monitor.currentIndexChanged.connect(self.on_monitor)
+        self.dplace.activated.connect(self.on_dplace)
+        self.places_tab.changed.connect(self.refill_places)
+        return w
+
+    def refill_places(self):
+        names = self.places_tab.names()
+        self.dplace.blockSignals(True)
+        self.dplace.clear()
+        self.dplace.addItems(names)
+        i = self.places_tab.index_of(self.dplace_id) if self.dplace_id is not None else None
+        self.dplace.setCurrentIndex(i if i is not None else min(max(self.dplace.currentIndex(), 0), len(names) - 1))
+        self.dplace.blockSignals(False)
+        self.on_dplace()
+
+    def on_dplace(self, *_):
+        i = self.dplace.currentIndex()
+        if 0 <= i < len(self.places_tab.places):
+            self.dplace_id = self.places_tab.places[i]["_id"]
+
+    def load_prof(self):
+        key = self.cur_key
+        p = self.profiles.setdefault(key, self.prof_default())
+        self.prof_label.setText(key)
+        self.side.setCurrentIndex(1 if p.get("side") == "left" else 0)
+        self.mr.setValue(int(p.get("margin_right", 20)))
+        self.mt.setValue(int(p.get("margin_top", 40)))
+        sc = p.get("scale", "auto")
+        auto = not isinstance(sc, (int, float)) or sc <= 0
+        self.scale_auto.setChecked(auto)
+        self.scale_pct.setValue(100 if auto else max(50, min(300, int(round(float(sc) * 100 / 5) * 5))))
+        self.scale_pct.setEnabled(not auto)
+        dp = int(p.get("default_place", 0))
+        if key not in self.stored:
+            dp = self.places_tab.remap(dp)
+        dp = max(0, min(dp, len(self.places_tab.places) - 1))
+        self.dplace.setCurrentIndex(dp)
+        self.on_dplace()
+
+    def store_prof(self, key):
+        p = self.profiles.setdefault(key, self.prof_default())
+        p["margin_right"], p["margin_top"] = self.mr.value(), self.mt.value()
+        p["side"] = self.side.currentData()
+        p["scale"] = "auto" if self.scale_auto.isChecked() else self.scale_pct.value() / 100.0
+        p["default_place"] = max(0, self.dplace.currentIndex())
+        self.stored.add(key)
+
+    def on_monitor(self, *_):
+        self.store_prof(self.cur_key)
+        self.cur_key = self.mon_key()
+        self.load_prof()
+
+    # ───────────── 저장 ─────────────
+    def collect(self):
+        c = copy.deepcopy(self.ctl.cfg)          # 위젯별 설정창에서 바꾼 값을 덮어쓰지 않게 가장 최근 설정에서 시작해요
+        c["theme"] = self.theme.currentData()
+        mode = self.accent_mode.currentData()
+        c["accent"] = (self.accent_pick.value() or "auto") if mode == "custom" else mode
+        c["panel_background"], c["shadow"] = self.sw_panel.isChecked(), self.sw_shadow.isChecked()
+        c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
+        c["page_on_show"] = self.pos.currentData()
+        c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
+                         "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
+                         "require_key": self.sup_key.currentData()}
+        c["monitor"] = self.monitor.currentIndex() - 1
+        self.store_prof(self.cur_key)
+        profs = copy.deepcopy(self.profiles)
+        for key, p in profs.items():
+            if key not in self.stored:
+                p["default_place"] = self.places_tab.remap(int(p.get("default_place", 0)))
+        c["profiles"] = profs
+        c["show_bar"] = self.sw_bar.isChecked()
+        c["auto_update"] = self.sw_upd.isChecked()
+        c["update_repo"] = self.upd_repo.text().strip()
+        c["update_branch"] = self.upd_branch.text().strip() or "main"
+        c["update_hours"] = self.upd_hours.value()
+        c["trigger_height"], c["hide_delay_sec"] = self.trig.value(), round(self.hd.value(), 2)
+        c["grid_cols"], c["grid_rows"] = self.gcols.value(), self.grows.value()
+        c["anim_fps"], c["resize_anim_ms"] = self.fps.value(), self.ranim.value()
+        c["fade_in_ms"], c["fade_out_ms"] = self.fi.value(), self.fo.value()
+        c["places"] = self.places_tab.collect()
+        c["weather_url"] = self.places_tab.wurl.text().strip() or DEFAULT_CONFIG["weather_url"]
+        c["apps"] = self.apps_tab.collect()
+        c["app_paths"] = self.apps_tab.paths()
+        return c
+
+    def apply_(self):
+        cfg = self.collect()
+        cals = self.cals_tab.collect()
+        if cals or calendar_sync.CALENDARS_FILE.exists():
+            calendar_sync.save_calendars(cals)
+        try:
+            set_autostart(self.auto.isChecked())
+        except Exception as exc:                                # noqa: BLE001
+            QMessageBox.warning(self, "자동 실행", f"자동 실행 설정에 실패했어요: {exc}")
+        self.ctl.apply_config(cfg)
+        self.backup_tab.fill()
+        self.note.setText("적용했어요.")
+        return True
+
+    def ok(self):
+        if self.apply_():
+            self.accept()
+
+    # ───────────── 내보내기 · 가져오기 ─────────────
+    def export_cfg(self, with_ical=False):
+        path, _ = QFileDialog.getSaveFileName(self, "설정 내보내기", "widget_settings.json", "JSON (*.json)")
+        if not path:
+            return
+        data = {"config": self.collect(), "layout": load_json("layout.json", {})}
+        if with_ical:
+            data["calendars"] = self.cals_tab.collect()
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        self.note.setText("내보냈어요." + ("" if with_ical else " (카카오 캘린더 주소는 빠졌어요)"))
+
+    def import_cfg(self):
+        path, _ = QFileDialog.getOpenFileName(self, "설정 가져오기", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            cfg = from_raw(data.get("config", {}))
+            lay = {k: LS.normalize(v) for k, v in (data.get("layout") or {}).items() if k in ("simple", "full") and LS.valid_pages(v)}
+            self.ctl.layouts = {**self.ctl.layouts, **lay}
+            LS.save_layouts(self.ctl.layouts)
+            if "calendars" in data:
+                calendar_sync.save_calendars(data["calendars"])
+            self.ctl.apply_config(cfg)
+            self.accept()
+        except Exception as exc:                                # noqa: BLE001
+            QMessageBox.warning(self, "가져오기", f"가져오지 못했어요: {exc}")

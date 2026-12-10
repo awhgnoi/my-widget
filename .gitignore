@@ -1,0 +1,13 @@
+calendars.json
+events_cache.json
+weather_cache.json
+layout.json
+config.json
+widget.log
+widget.log.*
+.venv
+*.pyc
+__pycache__/
+backups/
+*.tmp
+update_state.json
