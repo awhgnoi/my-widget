@@ -118,6 +118,7 @@ def tile_color(name):
 class AppsView(BaseView):
     """프로그램 바로가기. 칸 크기와 개수에 맞춰 아이콘 크기가 자동으로 정해져요. 다 못 넣으면 '+n' 으로 묶어요."""
     SIZES = (72, 64, 56, 52, 48, 44, 40, 36, 32, 28)
+    GAPX, GAPY = 18.0, 20.0                      # 아이콘 사이 가로·세로 여백
 
     def __init__(self, apps):
         super().__init__()
@@ -132,14 +133,14 @@ class AppsView(BaseView):
 
     def fit(self, w, h, n):
         """(크기, 열, 줄, 이름 표시, 보이는 개수) — 모두 들어가는 가장 큰 크기를 찾아요."""
-        gap = 8.0
+        gx, gy = self.GAPX, self.GAPY
         names = bool(self.opt("names", True))
         sizes = list(self.SIZES) + ([24, 20] if self.opt("overflow", "menu") == "shrink" else [])
         best = None
         for s in sizes:
             label = 13.0 if (names and s >= 40) else 0.0
-            cols = int((w + gap) // (s + gap))
-            rows = int((h + gap) // (s + label + gap))
+            cols = int((w + gx) // (s + gx))
+            rows = int((h + gy) // (s + label + gy))
             if cols < 1 or rows < 1:
                 continue
             best = (s, cols, rows, label > 0)
@@ -155,19 +156,19 @@ class AppsView(BaseView):
         idx = self.shown_apps()
         w, h = self.lw, self.lh
         s, cols, rows, lab, show = self.fit(w, h, len(idx))
-        gap = 8.0
+        gx, gy = self.GAPX, self.GAPY
         more = len(idx) - show
         slots = show + (1 if more > 0 else 0)
         per_row = min(cols, max(1, slots))
         n_rows = (slots + per_row - 1) // per_row
         row_h = s + (13.0 if lab else 0.0)
-        total_w = per_row * (s + gap) - gap
-        total_h = n_rows * (row_h + gap) - gap
+        total_w = per_row * (s + gx) - gx
+        total_h = n_rows * (row_h + gy) - gy
         x0, y0 = (w - total_w) / 2, max(0.0, (h - total_h) / 2)
         rects = []
         for i in range(slots):
             r, c = divmod(i, per_row)
-            rects.append(QRectF(x0 + c * (s + gap), y0 + r * (row_h + gap), s, s))
+            rects.append(QRectF(x0 + c * (s + gx), y0 + r * (row_h + gy), s, s))
         return idx, s, lab, show, more, rects
 
     def _at(self, pos):
