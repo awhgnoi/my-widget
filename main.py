@@ -7,11 +7,19 @@
 """
 import sys
 import traceback
+from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+ROOT = Path(__file__).resolve().parent
+for _sub in ("ui", "views", "services", "core"):             # 코드는 app 폴더 아래 종류별로 나뉘어 있어요 (먼저 넣은 것이 뒤로 가요)
+    sys.path.insert(0, str(ROOT / "app" / _sub))
 
-import errlog
-from common import BASE, load_json
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+import paths  # noqa: E402
+paths.cleanup_legacy(ROOT)                                    # 예전 버전의 옛 .py 가 폴더에 남아 있으면 치워요
+
+import errlog  # noqa: E402
+from common import BASE, load_json  # noqa: E402
 
 
 def main():
