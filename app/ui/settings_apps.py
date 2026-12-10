@@ -57,12 +57,15 @@ class ShortcutPicker(QDialog):
         all_b, none_b = QPushButton("보이는 것 모두 체크"), QPushButton("체크 모두 해제")
         all_b.clicked.connect(lambda: self.set_all(Qt.Checked))
         none_b.clicked.connect(lambda: self.set_all(Qt.Unchecked))
+        file_b = QPushButton("파일로 찾기…")
+        file_b.clicked.connect(self.pick_file)
         self.ok = UI.primary(QPushButton("추가"))
         cancel = QPushButton("취소")
         cancel.clicked.connect(self.reject)
         self.ok.clicked.connect(self.accept_pick)
         row.addWidget(all_b)
         row.addWidget(none_b)
+        row.addWidget(file_b)
         row.addStretch(1)
         row.addWidget(cancel)
         row.addWidget(self.ok)
@@ -85,6 +88,14 @@ class ShortcutPicker(QDialog):
         self.loading = False
         self.note.setText("" if res else "추가할 바로가기를 찾지 못했어요 (윈도우에서만 확인 가능). '파일로 추가'를 쓰세요.")
         self.show_count()
+
+    def pick_file(self):
+        paths = QFileDialog.getOpenFileNames(self, "프로그램 파일 선택 (여러 개 선택 가능)")[0]
+        for x in paths:
+            if norm_path(x) not in self.existing:
+                self.checked[x] = os.path.splitext(os.path.basename(x))[0]
+        if self.checked:
+            self.accept_pick()
 
     def on_check(self, it):
         if self.loading:
