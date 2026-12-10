@@ -380,13 +380,19 @@ class Controller(QObject):
             open_app(self.cfg["app_paths"]["calendar"], ["카카오", "kakao", "톡캘린더", "캘린더"], "https://calendar.kakao.com")
 
     # ───────────── 마우스 인식 띠 ─────────────
-    BAR_GAP = 5                                    # 화면 맨 위에서 흰색 막대까지 띄운 거리(px)
+    BAR_GAP = 5                                    # 화면 가장자리에서 흰색 막대까지 띄운 거리(px)
 
     def bar_height(self):
+        """막대 두께(px)."""
         return max(3, round(4 * self.geo.scale))
 
+    def card_span(self, win):
+        """박스 묶음의 세로 범위 (화면 좌표): (위, 높이)."""
+        top = win.win_rect.y() + win.oy
+        return top, max(1, win.win_rect.height() - win.oy - win.pad - win.foot - win.mb)
+
     def sync_bar(self):
-        """화면 맨 위 흰색 안내 막대를 인식 띠 위치에 맞춰 둬요 (설정에서 끌 수 있어요)."""
+        """화면 가장자리(위젯을 붙인 쪽, 오른쪽/왼쪽)에 세로 흰색 안내 막대를 둬요. 위젯 세로 중심에 맞추고 길이는 위젯 높이의 2/3예요 (설정에서 끌 수 있어요)."""
         from topbar import TopBar
         home = self.home()
         if not self.cfg.get("show_bar", True) or home not in self.windows:
@@ -397,17 +403,20 @@ class Controller(QObject):
             self.bar = TopBar()
         win = self.windows[home]
         sg = self.geo.screen.geometry()
-        panel_w = win.card_w()
-        bw = round(panel_w * 2 / 3)                                 # 박스 묶음 폭의 2/3, 가운데 정렬
-        cx = sg.x() + win.origin.x() + panel_w / 2
-        self.bar.place(round(cx - bw / 2), sg.top() + self.BAR_GAP, bw, self.bar_height())
+        top, h = self.card_span(win)
+        bl = round(h * 2 / 3)
+        th = self.bar_height()
+        x = sg.left() + self.BAR_GAP if self.geo.side == "left" else sg.right() + 1 - self.BAR_GAP - th
+        self.bar.place(x, round(top + h / 2 - bl / 2), th, bl)
 
     def trigger_rect(self, name):
-        """화면 맨 위 띠. 위젯 묶음의 가로 범위만큼만 반응해요 (아래쪽 띠는 없어요)."""
+        """화면 옆 가장자리 세로 띠 (위젯 붙인 쪽). 위젯 묶음의 세로 범위만큼만 반응해요."""
         w = self.windows[name]
-        wr, g = w.win_rect, max(int(self.cfg["trigger_height"]), (self.BAR_GAP + self.bar_height()) if self.cfg.get("show_bar", True) else 0)
+        g = max(int(self.cfg["trigger_height"]), (self.BAR_GAP + self.bar_height()) if self.cfg.get("show_bar", True) else 0)
         sg = self.geo.screen.geometry()
-        return QRect(wr.x() + w.ml, sg.top(), max(1, wr.width() - w.ml - w.mr), g)
+        top, h = self.card_span(w)
+        x = sg.left() if self.geo.side == "left" else sg.right() + 1 - g
+        return QRect(x, top, g, h)
 
     def hot_regions(self, name):
         """마우스 인식 범위: 지금 페이지의 그룹들(+ 방금 넘긴 페이지의 그룹) + 띠와 가장 가까운 그룹을 잇는 통로."""
@@ -417,18 +426,19 @@ class Controller(QObject):
             rs = rs + w.hot_rects(pg)
         rs = [r.adjusted(-4, -4, 4, 4) for r in rs]
         tr = self.trigger_rect(name)
+        left = self.geo.side == "left"
         best = None
         for r in rs:
-            gap = (tr.top() - r.bottom()) if r.bottom() < tr.top() else (r.top() - tr.bottom())
+            gap = (r.left() - tr.right()) if left else (tr.left() - r.right())
             if best is None or gap < best[0]:
                 best = (gap, r)
         out = list(rs)
         if best and best[0] > 0:
             r = best[1]
-            if r.bottom() < tr.top():
-                out.append(QRect(r.x(), r.bottom(), r.width(), tr.top() - r.bottom()))
+            if left:
+                out.append(QRect(tr.right(), r.y(), r.left() - tr.right(), r.height()))
             else:
-                out.append(QRect(r.x(), tr.bottom(), r.width(), r.top() - tr.bottom()))
+                out.append(QRect(r.right(), r.y(), tr.left() - r.right(), r.height()))
         return out, rs
 
     def keep_open(self):
@@ -455,7 +465,7 @@ class Controller(QObject):
         cur, home = self.shown, self.home()
         want = None
         if cur in self.windows and self.trigger_rect(cur).contains(pos):
-            want = cur                                         # 보이는 위젯의 위쪽 띠에 있으면 그대로
+            want = cur                                         # 보이는 위젯의 옆 띠에 있으면 그대로
         elif home and self.trigger_rect(home).contains(pos) and not self.suppressed(now):
             want = home
         if want is None and self.pinned in self.windows:

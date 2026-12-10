@@ -20,7 +20,7 @@ DEFAULT_CONFIG = {
     "background_opacity": 0.72,    # 박스 하나하나의 배경 불투명도
     "same_scale": True,            # 모든 모니터에 같은 배율
     "scale_pct": 100,              # 위 값이 켜져 있을 때 배율(%)
-    "show_bar": True,              # 위젯을 여는 자리(화면 맨 위)에 항상 보이는 흰색 바
+    "show_bar": True,              # 위젯을 여는 자리(화면 옆 가장자리)에 항상 보이는 흰색 세로 바
     "auto_update": False,          # 켜면 아래 저장소에 새 버전이 올라올 때 자동으로 고쳐요
     "update_repo": "awhgnoi/my-widget",             # 깃허브 저장소 "아이디/저장소이름" (공개 저장소만)
     "update_branch": "main",
