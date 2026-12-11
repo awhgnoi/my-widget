@@ -66,9 +66,67 @@ def draw_plus(p, rect, hot=False):
     p.drawLine(QPointF(c.x(), c.y() - 5), QPointF(c.x(), c.y() + 5))
 
 
+CHIP_W = 46.0          # 알림 시간 알약 너비
+
+
+def draw_chip(p, rect, text, done=False):
+    """오른쪽의 알림 시간 알약 (예: 14:00)."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(with_alpha(T.accent, 14 if done else 34))
+    p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+    draw_text(p, rect, text, 10, T.text3 if done else T.accent_text, True, Qt.AlignCenter, elide=False)
+
+
+PANEL_H = 74.0
+
+
+def draw_time_panel(p, w, h, tm, hits):
+    """입력 중일 때 아래에 나오는 알림 시간 줄: 시·분 상자(위쪽 절반 누르면 +, 아래쪽 절반은 -), +10분/+30분/+1시간, 지우기."""
+    y = h - PANEL_H - 4
+    p.setPen(Qt.NoPen)
+    p.setBrush(with_alpha(T.text, 12))
+    p.drawRoundedRect(QRectF(0, y, w, PANEL_H), 12, 12)
+    draw_text(p, QRectF(12, y + 7, 80, 18), "알림 시간", 11, T.text3, False, Qt.AlignLeft | Qt.AlignVCenter)
+    hh, mm = (tm.split(":") if tm else ("--", "--"))
+    x = 12.0
+    for key, val in (("th", hh), ("tm", mm)):
+        box = QRectF(x, y + 28, 50, 36)
+        p.setPen(Qt.NoPen)
+        p.setBrush(with_alpha(T.text, 18))
+        p.drawRoundedRect(box, 9, 9)
+        draw_text(p, box, val, 18, T.text_hi if tm else T.text3, True, Qt.AlignCenter, elide=False)
+        p.setPen(QPen(with_alpha(T.text3, 150), 1.3, Qt.SolidLine, Qt.RoundCap))
+        cx = box.center().x()
+        p.drawLine(QPointF(cx - 3.5, box.top() + 6), QPointF(cx, box.top() + 3)); p.drawLine(QPointF(cx, box.top() + 3), QPointF(cx + 3.5, box.top() + 6))
+        p.drawLine(QPointF(cx - 3.5, box.bottom() - 6), QPointF(cx, box.bottom() - 3)); p.drawLine(QPointF(cx, box.bottom() - 3), QPointF(cx + 3.5, box.bottom() - 6))
+        hits.append((QRectF(box.x(), box.y(), box.width(), box.height() / 2), (key, 1)))
+        hits.append((QRectF(box.x(), box.center().y(), box.width(), box.height() / 2), (key, -1)))
+        x += 50
+        if key == "th":
+            draw_text(p, QRectF(x, y + 28, 14, 36), ":", 18, T.text3, True, Qt.AlignCenter, elide=False)
+            x += 14
+    x += 12
+    for label, mins in (("+10분", 10), ("+30분", 30), ("+1시간", 60)):
+        tw = len(label) * 9 + 16
+        r = QRectF(x, y + 35, tw, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(with_alpha(T.text, 14))
+        p.drawRoundedRect(r, 11, 11)
+        draw_text(p, r, label, 10.5, T.text2, False, Qt.AlignCenter, elide=False)
+        hits.append((r, ("chip", mins)))
+        x += tw + 6
+    if tm:
+        r = QRectF(w - 30, y + 6, 22, 22)
+        p.setPen(QPen(with_alpha(T.text3, 200), 1.5, Qt.SolidLine, Qt.RoundCap))
+        c = r.center()
+        p.drawLine(QPointF(c.x() - 4, c.y() - 4), QPointF(c.x() + 4, c.y() + 4))
+        p.drawLine(QPointF(c.x() + 4, c.y() - 4), QPointF(c.x() - 4, c.y() + 4))
+        hits.append((r, ("tclear", 0)))
+
+
 def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False):
     """목록 전체를 (0,0)-(w,h) 안에 그려요.
-    items = [{"text": 글, "done": 완료 여부}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글)."""
+    items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간])."""
     done_n = sum(1 for it in items if it.get("done"))
     plus = QRectF(0, 0, 30, 22)
     draw_plus(p, plus)
@@ -82,11 +140,14 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
     rows = list(enumerate(items))
     if edit is not None and edit[0] is None:
         rows.append((None, {"text": edit[1], "done": False}))
+    full_w = text_w
     if not rows:
         return
     for idx, it in rows:
         editing = edit is not None and edit[0] == idx
         text = edit[1] if editing else it.get("text", "")
+        tm = (edit[2] if len(edit) > 2 else None) if editing else it.get("time")      # 알림 시간 (없으면 None)
+        text_w = full_w - (CHIP_W + 6 if tm else 0)
         rh = row_height(text if text else " ", px, text_w)
         if y + 20 > h:
             break
@@ -100,7 +161,9 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
         draw_check(p, CIRCLE_R + 1, cy, done)
         if hits is not None and idx is not None:
             hits.append((QRectF(0, y, CIRCLE_R * 2 + 8, rh), ("check", idx)))
-            hits.append((QRectF(text_x, y, text_w, rh), ("edit", idx)))
+            hits.append((QRectF(text_x, y, full_w, rh), ("edit", idx)))
+        if tm:
+            draw_chip(p, QRectF(w - CHIP_W - 2, y + ROW_PAD, CHIP_W, 18), tm, done)
         col = with_alpha(T.text3, 150) if done else T.text_hi
         lines = wrap_lines(text, px, text_w)
         for i, ln in enumerate(lines if not (editing and real_editor) else []):
