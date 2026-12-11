@@ -38,6 +38,19 @@ def is_charging(code):
     return code in (1, 2, 4)           # 1 충전, 2 느린 충전, 4 충전 오류 (0x1000/0x1004 기준)
 
 
+class Err(str):
+    """오류 응답. 글자로는 'error' 와 같고(기존 비교 그대로 동작), code 에 기기가 알려 준 오류 번호가 들어 있어요."""
+    code = None
+
+    def __new__(cls, code=None):
+        o = super().__new__(cls, "error")
+        o.code = code
+        return o
+
+    def __repr__(self):
+        return f"'error' 코드 {self.code}"
+
+
 class Link:
     """한 수신기(짧은/긴 HID++ 통로)에 요청을 보내고 응답을 기다려요. 시험할 때는 이 클래스를 가짜로 바꿔요."""
 
@@ -71,8 +84,10 @@ class Link:
                 continue
             if d[0] not in (0x10, 0x11) or len(d) < 7 or d[1] != dev:
                 continue
-            if d[2] in (0x8F, 0xFF) and len(d) >= 6 and d[3] == feat:
-                return "error"
+            if d[2] == 0xFF and len(d) >= 6 and d[3] == feat and (d[4] & 0x0F) == SW_ID:
+                return Err(d[5])                                 # HID++ 2.0 오류: 내 요청(소프트웨어 ID 같음)에 대한 것만 받아요
+            if d[2] == 0x8F and len(d) >= 6 and d[3] == feat:
+                return Err(d[5])                                 # HID++ 1.0 오류
             if d[2] == feat and (d[3] & 0x0F) == SW_ID:
                 return d[4:]
         return None
@@ -81,10 +96,12 @@ class Link:
 def ask(link, dev, feat, func, params=(0, 0, 0), tries=3, timeout=0.8):
     """요청을 보내고 응답(bytes)을 받아요. 키보드처럼 졸다가 늦게 답하는 기기를 위해 시간 초과면 몇 번 더 시도해요. 오류 응답이면 바로 'error'."""
     r = None
-    for _ in range(tries):
+    for i in range(tries):
         r = link.request(dev, feat, func, params, timeout=timeout)
-        if r is not None:
+        if isinstance(r, (bytes, bytearray)):
             return r
+        if r == "error" and i + 1 < tries:                    # 오류도 일시적일 수 있어요(바쁨·잠에서 깨는 중): 잠깐 쉬고 다시
+            time.sleep(0.25)
     return r
 
 
