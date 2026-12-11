@@ -122,6 +122,7 @@ def draw_time_panel(p, w, h, tm, hits):
         p.drawLine(QPointF(c.x() - 4, c.y() - 4), QPointF(c.x() + 4, c.y() + 4))
         p.drawLine(QPointF(c.x() + 4, c.y() - 4), QPointF(c.x() - 4, c.y() + 4))
         hits.append((r, ("tclear", 0)))
+    hits.append((QRectF(0, y, w, PANEL_H), ("panel", 0)))          # 줄 바탕을 눌러도 팝업이 닫히지 않게
 
 
 def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False):
