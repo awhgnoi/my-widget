@@ -504,6 +504,7 @@ class BatteryLoader(QObject):
         self.busy = False
         self.use_logi = True
         self.logi_status = ""
+        self.memo = {}                                     # 기기 이름 -> (마지막으로 읽은 배터리, 시각): 읽기가 가끔 실패해도 목록에서 사라지지 않게
 
     def refresh(self):
         """블루투스 배터리를 새로 읽어요. 읽는 중이면 겹쳐서 또 읽지 않아요 (PowerShell 이 두 번 동시에 돌지 않게)."""
@@ -512,6 +513,30 @@ class BatteryLoader(QObject):
         self.busy = True                                   # 스레드가 시작되기 전에 먼저 표시해야 연달아 불러도 한 번만 시작돼요
         threading.Thread(target=self._run, daemon=True).start()
         return True
+
+    KEEP_VALUE_SEC = 6 * 3600                              # 값을 못 읽은 기기에 마지막 값을 보여 주는 최대 시간
+    KEEP_GONE_SEC = 20 * 60                                # 목록에서 아예 빠진 기기를 잠깐 더 보여 주는 시간
+
+    def with_memory(self, devices, now=None):
+        """이번에 못 읽은 값은 마지막으로 읽은 값으로 채우고, 이번 목록에서 빠진 기기도 잠시(20분) 그대로 둬요. 읽기가 들쭉날쭉해도 깜빡이지 않게요."""
+        now = time.monotonic() if now is None else now
+        out = [dict(d) for d in devices]
+        seen = set()
+        for d in out:
+            key = d["name"].lower()
+            seen.add(key)
+            if d.get("battery") is not None:
+                self.memo[key] = (d["battery"], now, d["name"])
+            elif key in self.memo and now - self.memo[key][1] <= self.KEEP_VALUE_SEC:
+                d["battery"] = self.memo[key][0]
+        for key, (lv, t, name) in list(self.memo.items()):
+            if key in seen:
+                continue
+            if now - t <= self.KEEP_GONE_SEC:
+                out.append({"name": name, "battery": lv})
+            elif now - t > self.KEEP_VALUE_SEC:
+                del self.memo[key]
+        return out
 
     def _run(self):
         self.logi_status = ""
@@ -543,7 +568,7 @@ class BatteryLoader(QObject):
                         devices.append({"name": hit["name"] + " 케이스", "battery": r["case"]})
             except Exception as exc:               # noqa: BLE001
                 print("에어팟 값 합치기 실패:", exc)
-            self.done.emit(devices)
+            self.done.emit(self.with_memory(devices))
         except Exception as exc:
             print("블루투스 배터리 읽기 실패:", exc)
         finally:

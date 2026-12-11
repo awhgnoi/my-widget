@@ -17,6 +17,7 @@ import layout_store as LS
 import media
 import ui_style as UI
 import widget_settings as WS
+from hover_popup import HoverPopup, SPOTS
 from appconfig import migrate, load_config, save_config
 from common import (DEFAULT_PLACE, BatteryLoader, EventStore, WeatherLoader, make_font, open_app, open_target)
 from chime import ChimePopup
@@ -175,9 +176,15 @@ class Controller(QObject):
         for w in self.windows.values():
             w.hide()
             w.deleteLater()
+        for h in getattr(self, "hovers", {}).values():
+            h.hide()
+            h.deleteLater()
         self.views = {k: [] for k in LS.IDS}
         self.geo = compute_geo(self.cfg)
         self.windows = {n: SetWindow(self, n) for n in self.enabled_sets()}
+        self.hovers = {k: HoverPopup(self, k, self.cfg.get("hover", {}).get(k, {})) for k in SPOTS
+                       if self.cfg.get("hover", {}).get(k, {}).get("on", True)}
+        self._hz = (None, 0.0)
         self.shown = None
         self.sync_bar()
         self.update_weather()
@@ -251,6 +258,7 @@ class Controller(QObject):
         v.apps = self.apps_vol
 
     def hook_music(self, v):
+        v.on_launch = self.launch_music
         if self.music_scope() == "system":
             v.on_volume = self.vol.set_percent
             v.set_volume(self.vstate[0], self.vstate[0] >= 0)
@@ -371,7 +379,20 @@ class Controller(QObject):
         if self.music_scope() == "app" and any(v.isVisible() and v.opt("show_volume", True) for v in self.views["music"]):
             self.mvol.read(self.music_keywords())
 
+    def launch_music(self):
+        """음악 위젯에서 재생을 눌렀는데 재생 정보가 없을 때: 유튜브 뮤직을 열고, 재생 정보가 잡히면(최대 25초) 재생 키를 한 번 보내요."""
+        self.music_autoplay = time.monotonic() + 25.0
+        open_app(self.cfg["app_paths"]["music"], ["youtube music", "유튜브 뮤직", "youtube"], "https://music.youtube.com")
+
     def on_media(self, info):
+        if getattr(self, "music_autoplay", 0.0):
+            if time.monotonic() > self.music_autoplay:
+                self.music_autoplay = 0.0
+            elif info.get("title"):
+                self.music_autoplay = 0.0
+                if not info.get("playing"):
+                    media.send_media_key(media.VK_MEDIA_PLAY_PAUSE)
+                    info = {**info, "playing": True}
         self.minfo.update({k: x for k, x in info.items() if k != "thumb"})
         if "thumb" in info:
             self.thumb = info["thumb"]
@@ -379,7 +400,7 @@ class Controller(QObject):
             v.set_info(info)
 
     def update_all(self):
-        for w in self.windows.values():
+        for w in list(self.windows.values()) + list(getattr(self, "hovers", {}).values()):
             for c in w.findChildren(QWidget):
                 c.update()
 
@@ -424,7 +445,7 @@ class Controller(QObject):
             self.ap_popup.show_reading(reading, self.airpods_name(), self.geo.screen, self.geo.scale, float(ap.get("hold_sec", 6.0)),
                                        int(ch.get("anim_ms", 350)), ap.get("place", "top_center"), int(ch.get("size_pct", 100)),
                                        ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
-                                       ch.get("exit", "fade"), int(ch.get("fade_ms", 600)))
+                                       ch.get("exit", "fade"), int(ch.get("fade_ms", 600)), bool(ap.get("anim", True)), ap.get("spin", "once"))
         except Exception as exc:                              # noqa: BLE001
             print("에어팟 팝업 표시 실패:", exc)
 
@@ -583,11 +604,12 @@ class Controller(QObject):
             return
         pos = QCursor.pos()
         now = time.monotonic()
+        self.poll_hover(pos, now)
         cur, home = self.shown, self.home()
         want = None
         if cur in self.windows and self.trigger_rect(cur).contains(pos):
             want = cur                                         # 보이는 위젯의 옆 띠에 있으면 그대로
-        elif home and self.trigger_rect(home).contains(pos) and not self.suppressed(now):
+        elif home and self.trigger_rect(home).contains(pos) and not self.in_hover_zone(pos) and not self.suppressed(now):
             want = home
         if want is None and self.pinned in self.windows:
             want = self.pinned
@@ -612,6 +634,36 @@ class Controller(QObject):
                 T.refresh(self.cfg["theme"], self.cfg["accent"])
                 self.windows[want].appear(self.cfg["page_on_show"])
             self.shown = want
+
+    def in_hover_zone(self, pos):
+        """마우스가 팝업을 띄우는 자리(위 가운데·오른쪽 아래 모서리)에 있나. 그 자리에서는 본 위젯이 따로 나타나지 않아요."""
+        return any(h.zone().contains(pos) for h in getattr(self, "hovers", {}).values())
+
+    def poll_hover(self, pos, now):
+        """화면 위쪽 가운데에 마우스를 올리면 시계, 오른쪽 아래 모서리에 올리면 배터리 팝업을 띄워요."""
+        hv = getattr(self, "hovers", None)
+        if not hv:
+            return
+        dwell = max(0, int(self.cfg.get("hover", {}).get("dwell_ms", 120))) / 1000.0
+        delay = float(self.cfg.get("hide_delay_sec", 0.6))
+        main_open = self.shown is not None or self.editor is not None
+        in_zone = next((k for k, h in hv.items() if h.zone().contains(pos)), None)
+        if in_zone != self._hz[0]:
+            self._hz = (in_zone, now)                                            # 올린 곳이 바뀐 시각부터 기다려요
+        for k, h in hv.items():
+            if main_open:
+                h.disappear()
+                continue
+            inside = h.zone().contains(pos) or h.box_rect().adjusted(-8, -8, 8, 8).contains(pos)
+            if h.on:
+                if inside or self.menu_open:
+                    h._last = now
+                elif now - getattr(h, "_last", now) > delay:
+                    h.disappear()
+            elif in_zone == k and now - self._hz[1] >= dwell and not self.suppressed(now):
+                h._last = now
+                T.refresh(self.cfg["theme"], self.cfg["accent"])
+                h.appear()
 
     def switch_to(self, name):
         """설정 창에서: 보여 줄 세트를 바꿔요 (숨겨져 있으면 바로 나타나요)."""
@@ -640,8 +692,10 @@ class Controller(QObject):
     def start_edit(self, name):
         if self.editor:
             return
-        for w in self.windows.values():
+        for w in list(self.windows.values()) + list(self.hovers.values()):
             w.hide()
+            if hasattr(w, "on"):
+                w.on = False
         self.shown = None
         T.refresh(self.cfg["theme"], self.cfg["accent"])
         self.editor = EditOverlay(self, name)
