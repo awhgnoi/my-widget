@@ -388,13 +388,14 @@ class Controller(QObject):
             self.last_err_note = time.monotonic()
             self.notify("오류가 생겼어요", f"{last}\n자세한 내용은 widget.log 에 있어요 (설정 > 상태 점검).")
 
-    def show_chime(self, now=None, hold=None, anim=None):
+    def show_chime(self, now=None, hold=None, anim=None, place=None):
         """정시 알림을 띄워요. hold(머무는 초)·anim(오르내리는 ms)을 주면 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
         ch = self.cfg.get("chime", {})
         try:
             hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
             anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
-            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False))
+            place = ch.get("place", "top_center") if place is None else place
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place)
         except Exception as exc:                              # noqa: BLE001
             print("정시 알림 표시 실패:", exc)
 

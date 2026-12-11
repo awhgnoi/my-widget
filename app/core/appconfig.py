@@ -57,7 +57,7 @@ DEFAULT_CONFIG = {
     "widgets": {},                 # 위젯별 상세 설정 (위젯 위에서 오른쪽 클릭 → 이 위젯 설정)
     "suppress": {"fullscreen": True, "apps": [], "require_key": "none"},   # 작업 중 오작동 방지
     "backup_keep": 10,
-    "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms)
+    "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "place": "top_center"},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms), 위치
 }
 
 
