@@ -159,6 +159,47 @@ def _group_key(path):
     return re.sub(r"&col\d+", "", p).lower()
 
 
+def merge_groups(groups, log=None):
+    """짧은 통로만 있는 묶음과 긴 통로만 있는 묶음이 따로 잡히는 경우가 있어요 (윈도우가 통로마다 경로 끝 번호를 다르게 줄 때).
+    같은 제품 번호(pid)의 '짧은 것만' + '긴 것만' 묶음을 하나로 합쳐요. 응답은 반대쪽 통로로 오기 때문에 합치지 않으면 응답을 못 받아요."""
+    log = log or (lambda *_: None)
+    out, singles = {}, {}
+    for key, g in groups.items():
+        if len(g) >= 2:
+            out[key] = g
+        else:
+            pid = next(iter(g.values())).get("product_id", 0)
+            singles.setdefault(pid, []).append((key, g))
+    for pid, items in singles.items():
+        shorts = [it for it in items if USAGE_SHORT in it[1]]
+        longs = [it for it in items if USAGE_LONG in it[1]]
+        rest = [it for it in items if it not in shorts and it not in longs]
+        for (ks, gs), (kl, gl) in zip(shorts, longs):
+            out[ks] = {**gs, **gl}
+            log(f"짧은 통로와 긴 통로를 하나로 합쳤어요 (pid=0x{pid:04X})")
+        for it in shorts[len(longs):] + longs[len(shorts):] + rest:
+            out[it[0]] = it[1]
+    return out
+
+
+def prepare_receiver(link, log=None):
+    """수신기에게 '기기 상태 알림'을 켜고 연결된 기기가 스스로 알리게 해요 (LGSTrayEx 와 같은 순서). 응답은 읽고 버려요."""
+    log = log or (lambda *_: None)
+    if link.short is None:
+        return
+    for frame in ([0x10, 0xFF, 0x80, 0x00, 0x0F, 0x0F, 0x00], [0x10, 0xFF, 0x81, 0x02, 0, 0, 0], [0x10, 0xFF, 0x80, 0x02, 0x02, 0, 0]):
+        try:
+            link.short.write(bytes(frame))
+        except Exception as exc:
+            log(f"  수신기 준비 명령 실패: {exc}")
+            return
+        end = time.monotonic() + 0.4
+        while time.monotonic() < end:                      # 응답과 기기 알림을 비워 두면 이어지는 요청과 섞이지 않아요
+            if not link._read_any():
+                time.sleep(0.01)
+    time.sleep(0.3)
+
+
 def read_all(log=None):
     """연결된 로지텍 수신기를 모두 찾아 기기 배터리를 읽어요 -> [{'name','battery','charging'}]. hidapi 가 없으면 []."""
     log = log or (lambda *_: None)
@@ -171,6 +212,7 @@ def read_all(log=None):
     for d in hid.enumerate(LOGITECH, 0):
         if d.get("usage_page") == VENDOR_PAGE and d.get("usage") in (USAGE_SHORT, USAGE_LONG):
             groups.setdefault(_group_key(d["path"]), {})[d["usage"]] = d
+    groups = merge_groups(groups, log)
     log(f"HID++ 통로 묶음 {len(groups)}개")
     out, seen = [], set()
     for key, g in groups.items():
@@ -186,9 +228,10 @@ def read_all(log=None):
         if not handles:
             continue
         pid = next(iter(g.values())).get("product_id", 0)
-        log(f"수신기/기기 pid=0x{pid:04X} 통로 {sorted(handles)}")
+        log(f"수신기/기기 pid=0x{pid:04X} 통로 {sorted(handles)} (짧은 통로=1, 긴 통로=2)")
         link = Link(handles.get(USAGE_SHORT), handles.get(USAGE_LONG), log)
         try:
+            prepare_receiver(link, log)
             for dev in range(1, 7):
                 res = read_device(link, dev, log)
                 if res and res["name"] not in seen:
