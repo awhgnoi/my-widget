@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLine
 
 import ui_style as UI
 from chime import PLACES
+from nowheel import protect
 from zorder import BackWhenInactive
 
 # 항목: (키, 이름, 종류, 기본값, 부가정보)
@@ -75,6 +76,8 @@ SCHEMA = {
         ("logi", "로지텍 수신기 기기 직접 읽기", "toggle", True, {"top": "bluetooth.logi"}),
         ("_h_ap", "에어팟 팝업", "head", None, {}),
         ("ap_on", "에어팟 팝업 사용", "toggle", True, {"top": "airpods.on"}),
+        ("ap_anim", "에어팟 움직이는 효과", "toggle", True, {"top": "airpods.anim"}),
+        ("ap_spin", "에어팟 회전", "choice", "once", {"top": "airpods.spin", "choices": "list", "list": [("once", "나타날 때 한 바퀴"), ("loop", "계속 천천히 회전"), ("none", "회전 없음")]}),
         ("ap_place", "에어팟 팝업 위치", "choice", "top_center", {"top": "airpods.place", "choices": "places"}),
         ("ap_hold", "에어팟 팝업 머무는 시간 (초)", "float", 6.0, {"top": "airpods.hold_sec", "min": 1.0, "max": 60.0, "step": 0.5}),
         ("ap_rssi", "에어팟 인식 거리", "choice", -70, {"top": "airpods.min_rssi", "choices": "list", "list": [(-55, "아주 가까이"), (-70, "가까이 (기본)"), (-85, "조금 멀어도")]}),
@@ -153,6 +156,7 @@ class WidgetSettingsDialog(BackWhenInactive, QDialog):
     def __init__(self, ctl, kind):
         super().__init__()
         self._zorder_init()
+        protect(self)
         self.ctl, self.kind = ctl, kind
         name, items = SCHEMA[kind]
         self.items = items

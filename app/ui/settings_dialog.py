@@ -19,6 +19,7 @@ from settings_apps import AppsTab
 from settings_cals import CalendarsTab
 from settings_places import PlacesTab
 from settings_status import BackupTab, StatusTab
+from nowheel import protect
 from zorder import BackWhenInactive
 
 
@@ -73,6 +74,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
     def __init__(self, ctl):
         super().__init__()
         self._zorder_init()
+        protect(self)
         self.ctl = ctl
         cfg = copy.deepcopy(ctl.cfg)
         self.profiles = cfg["profiles"]
@@ -355,6 +357,12 @@ class SettingsDialog(BackWhenInactive, QDialog):
         for key, label in PLACES:
             self.ap_place.addItem(label, key)
         self.ap_place.setCurrentIndex(max(0, self.ap_place.findData(ap.get("place", "top_center"))))
+        self.sw_ap_anim = UI.Switch()
+        self.sw_ap_anim.setChecked(bool(ap.get("anim", True)))
+        self.ap_spin = QComboBox()
+        for v, t_ in (("once", "나타날 때 한 바퀴 돌기"), ("loop", "계속 천천히 회전"), ("none", "회전 없음")):
+            self.ap_spin.addItem(t_, v)
+        self.ap_spin.setCurrentIndex(max(0, self.ap_spin.findData(ap.get("spin", "once"))))
         self.ap_hold = QDoubleSpinBox()
         self.ap_hold.setRange(1.0, 60.0)
         self.ap_hold.setSingleStep(0.5)
@@ -370,12 +378,37 @@ class SettingsDialog(BackWhenInactive, QDialog):
         ap_prev.clicked.connect(self.ap_preview)
         UI.row(f7, "에어팟 팝업", self.sw_ap, "에어팟 케이스 뚜껑을 열거나 귀에서 빼면 배터리 팝업을 띄워요. 에어팟이 보내는 블루투스 신호를 읽는 방식이에요.")
         UI.row(f7, "나타나는 위치", self.ap_place, "색·크기·투명도·사라지는 방식은 위의 '정시 알림' 설정을 따라요.")
+        UI.row(f7, "움직이는 효과", self.sw_ap_anim, "사진이 올라오고 링이 차오르는 움직임이에요. 끄면 바로 완성된 모습으로 나와요.")
+        UI.row(f7, "회전", self.ap_spin, "사진이 세로 축으로 도는 효과예요. '움직이는 효과'를 켜 둬야 보여요.")
         UI.row(f7, "머무는 시간", self.ap_hold, "팝업이 떠 있는 시간이에요. 누르면 바로 사라져요.")
         UI.row(f7, "인식 거리", self.ap_rssi, "신호가 이 정도 이상 셀 때만 반응해요. 다른 사람의 에어팟이 잡히면 '가까이'를 더 좁혀 보세요.")
         f7.addRow("", self.ap_status)
         f7.addRow("", ap_prev)
         lay.addLayout(f7)
         self.ap_refresh_status()
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("마우스를 올리면 나타나는 팝업"))
+        hv = c.get("hover", {})
+        f8 = UI.left_form()
+        self.sw_hv_clock = UI.Switch()
+        self.sw_hv_clock.setChecked(bool(hv.get("clock", {}).get("on", True)))
+        self.sw_hv_bt = UI.Switch()
+        self.sw_hv_bt.setChecked(bool(hv.get("bt", {}).get("on", True)))
+        self.hv_dwell = QSpinBox()
+        self.hv_dwell.setRange(0, 1500)
+        self.hv_dwell.setSingleStep(20)
+        self.hv_dwell.setSuffix(" ms")
+        self.hv_dwell.setValue(int(hv.get("dwell_ms", 120)))
+        self.hv_corner = QSpinBox()
+        self.hv_corner.setRange(4, 60)
+        self.hv_corner.setSuffix(" px")
+        self.hv_corner.setValue(int(hv.get("corner_px", 14)))
+        UI.row(f8, "화면 위 가운데 → 시계", self.sw_hv_clock, "마우스를 화면 맨 위 가운데에 올리면 시계만 나타나요. 벗어나면 잠시 뒤 사라져요.")
+        UI.row(f8, "오른쪽 아래 모서리 → 배터리", self.sw_hv_bt, "마우스를 화면 오른쪽 맨 아래 모서리(작업표시줄 끝)에 올리면 배터리가 팝업으로 나타나요.")
+        UI.row(f8, "올리고 기다리는 시간", self.hv_dwell, "스쳐 지나갈 때 잘못 뜨지 않도록 이 시간 동안 머물러야 나타나요.")
+        UI.row(f8, "오른쪽 아래 인식 범위", self.hv_corner, "모서리에서 이 크기의 정사각형 안에 마우스가 있으면 반응해요.")
+        lay.addLayout(f8)
         lay.addWidget(hline())
 
         lay.addWidget(UI.title("시작"))
@@ -617,9 +650,17 @@ class SettingsDialog(BackWhenInactive, QDialog):
             txt += f" · 마지막으로 읽은 값: 왼쪽 {f(r['left'])}, 오른쪽 {f(r['right'])}, 케이스 {f(r['case'])}"
         self.ap_status.setText(txt)
 
+    def hv_conf(self):
+        base = self.ctl.cfg.get("hover") or DEFAULT_CONFIG["hover"]
+        out = copy.deepcopy(base)
+        out.setdefault("clock", {})["on"] = self.sw_hv_clock.isChecked()
+        out.setdefault("bt", {})["on"] = self.sw_hv_bt.isChecked()
+        out["dwell_ms"], out["corner_px"] = self.hv_dwell.value(), self.hv_corner.value()
+        return out
+
     def ap_conf(self):
         return {"on": self.sw_ap.isChecked(), "place": self.ap_place.currentData(), "hold_sec": round(self.ap_hold.value(), 1),
-                "min_rssi": int(self.ap_rssi.currentData())}
+                "min_rssi": int(self.ap_rssi.currentData()), "anim": self.sw_ap_anim.isChecked(), "spin": self.ap_spin.currentData()}
 
     def ap_preview(self):
         import airpods
@@ -655,6 +696,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
+        c["hover"] = self.hv_conf()
         c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
