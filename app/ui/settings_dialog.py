@@ -6,7 +6,7 @@ import sys
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
+                               QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget, QFileDialog)
 
 import calendar_sync
@@ -269,11 +269,78 @@ class SettingsDialog(QDialog):
         self.chime_size.setSuffix(" %")
         self.chime_size.setValue(int(ch.get("size_pct", 100)))
         prev = QPushButton("미리 보기")
-        prev.clicked.connect(lambda: self.ctl.show_chime(hold=self.chime_hold.value(), place=self.chime_place.currentData(), size=self.chime_size.value()))
+        prev.clicked.connect(lambda: self.ctl.show_chime(conf=self.chime_conf(), title="미리 보기"))
+        self.sw_times = UI.Switch()
+        self.sw_times.setChecked(bool(ch.get("times_on", True)))
+        self.chime_list = QListWidget()
+        self.chime_list.setFixedHeight(96)
+        self.chime_list.setMaximumWidth(160)
+        for t in sorted(set(str(x) for x in (ch.get("times") or []))):
+            self.chime_list.addItem(t)
+        self.chime_h, self.chime_m = QSpinBox(), QSpinBox()                      # 시·분 (시각 목록에 넣을 값)
+        self.chime_h.setRange(0, 23)
+        self.chime_h.setSuffix(" 시")
+        self.chime_h.setValue(12)
+        self.chime_m.setRange(0, 59)
+        self.chime_m.setSuffix(" 분")
+        self.chime_m.setSingleStep(5)
+        add_t, del_t = QPushButton("시간 추가"), QPushButton("선택한 시간 지우기")
+        add_t.clicked.connect(self.chime_add_time)
+        del_t.clicked.connect(self.chime_del_time)
+        trow = QWidget()
+        th = QHBoxLayout(trow)
+        th.setContentsMargins(0, 0, 0, 0)
+        th.addWidget(self.chime_list)
+        tv = QVBoxLayout()
+        hm = QHBoxLayout()
+        hm.addWidget(self.chime_h)
+        hm.addWidget(self.chime_m)
+        tv.addLayout(hm)
+        tv.addWidget(add_t)
+        tv.addWidget(del_t)
+        tv.addStretch(1)
+        th.addLayout(tv)
+        th.addStretch(1)
+        self.chime_bg = UI.ColorButton(str(ch.get("bg_color") or ""), "#ffffff")
+        self.chime_fg = UI.ColorButton(str(ch.get("text_color") or ""), "#000000")
+        reset = QPushButton("색 기본값으로")
+        reset.clicked.connect(lambda: (self.chime_bg.set_value(""), self.chime_fg.set_value("")))
+        crow = QWidget()
+        ch_ = QHBoxLayout(crow)
+        ch_.setContentsMargins(0, 0, 0, 0)
+        ch_.addWidget(QLabel("배경"))
+        ch_.addWidget(self.chime_bg)
+        ch_.addSpacing(12)
+        ch_.addWidget(QLabel("글자"))
+        ch_.addWidget(self.chime_fg)
+        ch_.addSpacing(12)
+        ch_.addWidget(reset)
+        ch_.addStretch(1)
+        self.chime_op = QSpinBox()
+        self.chime_op.setRange(10, 100)
+        self.chime_op.setSingleStep(5)
+        self.chime_op.setSuffix(" %")
+        self.chime_op.setValue(int(ch.get("bg_opacity", 94)))
+        self.chime_exit = QComboBox()
+        self.chime_exit.addItem("서서히 사라지기 (페이드 아웃)", "fade")
+        self.chime_exit.addItem("들어온 쪽으로 다시 밀려 나가기", "slide")
+        self.chime_exit.setCurrentIndex(max(0, self.chime_exit.findData(ch.get("exit", "fade"))))
+        self.chime_fade = QDoubleSpinBox()
+        self.chime_fade.setRange(0.1, 5.0)
+        self.chime_fade.setSingleStep(0.1)
+        self.chime_fade.setDecimals(1)
+        self.chime_fade.setSuffix(" 초")
+        self.chime_fade.setValue(int(ch.get("fade_ms", 600)) / 1000.0)
         UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 알림 상자가 나타났다가 정해 둔 시간 뒤에 사라져요.")
+        UI.row(f6, "정해 둔 시간에도 알림", self.sw_times, "아래 목록에 넣은 시각(예: 12:30)에도 같은 알림을 띄워요.")
+        UI.row(f6, "알림 시각 목록", trow, "시각을 고르고 '시간 추가'를 누르세요. 여러 개 넣을 수 있고, 저장하면 적용돼요.")
         UI.row(f6, "나타나는 위치", self.chime_place, "위쪽은 위에서 내려오고, 아래쪽은 아래에서 올라와요. 위젯이 있는 모니터에 나타나요.")
         UI.row(f6, "크기", self.chime_size, "알림 상자의 크기예요 (위젯 크기에 이 비율을 곱해요). 100%가 기본이에요.")
-        UI.row(f6, "머무는 시간", self.chime_hold, "올라온 뒤 내려가기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 내려가요.")
+        UI.row(f6, "색", crow, "비워 두면(무지개 원) 테마 색을 써요. 누르면 색을 고르는 창이 열려요.")
+        UI.row(f6, "배경 투명도", self.chime_op, "배경 상자의 불투명도예요. 낮을수록 투명하고 글자는 그대로 또렷해요.")
+        UI.row(f6, "머무는 시간", self.chime_hold, "들어온 뒤 사라지기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 사라져요.")
+        UI.row(f6, "사라지는 방식", self.chime_exit, "기본은 제자리에서 서서히 투명해지는 페이드 아웃이에요.")
+        UI.row(f6, "사라지는 시간", self.chime_fade, "페이드 아웃에 걸리는 시간이에요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
         lay.addWidget(hline())
@@ -508,6 +575,26 @@ class SettingsDialog(QDialog):
         self.load_prof()
 
     # ───────────── 저장 ─────────────
+    def chime_add_time(self):
+        t = f"{self.chime_h.value():02d}:{self.chime_m.value():02d}"
+        have = [self.chime_list.item(i).text() for i in range(self.chime_list.count())]
+        if t not in have:
+            have.append(t)
+            self.chime_list.clear()
+            self.chime_list.addItems(sorted(have))
+
+    def chime_del_time(self):
+        for it in self.chime_list.selectedItems():
+            self.chime_list.takeItem(self.chime_list.row(it))
+
+    def chime_conf(self):
+        """설정창에 지금 입력된 알림 설정 (저장 전이어도 '미리 보기'에 쓰려고 따로 모아요)."""
+        return {"on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1), "place": self.chime_place.currentData(),
+                "size_pct": self.chime_size.value(), "times_on": self.sw_times.isChecked(),
+                "times": [self.chime_list.item(i).text() for i in range(self.chime_list.count())],
+                "bg_color": self.chime_bg.value(), "text_color": self.chime_fg.value(), "bg_opacity": self.chime_op.value(),
+                "exit": self.chime_exit.currentData(), "fade_ms": round(self.chime_fade.value() * 1000)}
+
     def collect(self):
         c = copy.deepcopy(self.ctl.cfg)          # 위젯별 설정창에서 바꾼 값을 덮어쓰지 않게 가장 최근 설정에서 시작해요
         c["theme"] = self.theme.currentData()
@@ -516,7 +603,7 @@ class SettingsDialog(QDialog):
         c["panel_background"], c["shadow"] = self.sw_panel.isChecked(), self.sw_shadow.isChecked()
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.pos.currentData()
-        c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), "on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1), "place": self.chime_place.currentData(), "size_pct": self.chime_size.value()}
+        c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
                          "require_key": self.sup_key.currentData()}

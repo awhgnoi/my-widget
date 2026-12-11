@@ -1,4 +1,4 @@
-"""정시 알림 팝업: 화면 오른쪽 아래에서 올라와 정해 둔 시간 동안 머문 뒤 아래로 내려가요."""
+"""시간 알림 팝업: 정해 둔 자리로 미끄러져 들어와 머문 뒤, 서서히 사라지거나(기본) 다시 밀려 나가요."""
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
@@ -30,12 +30,21 @@ class ChimePopup(QWidget):
         self.bar.valueChanged.connect(self._bar)
         self.hold = QTimer(self, singleShot=True)
         self.hold.timeout.connect(self.leave)
+        self.fade = QPropertyAnimation(self, b"windowOpacity", self)          # 사라질 때 서서히 투명해져요
+        self.fade.finished.connect(self._slid)
+        self.title, self.bg, self.fg, self.opacity, self.exit_mode, self.fade_ms = "정시 알림", "", "", 94, "fade", 600
 
-    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False, place="top_center", size_pct=100):
+    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False, place="top_center", size_pct=100,
+                title="정시 알림", bg="", fg="", opacity=94, exit_mode="fade", fade_ms=600):
         """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율, place: 위치(PLACES), size_pct: 크기(%). 위쪽이면 위에서 내려오고 아래쪽이면 아래에서 올라와요. 이미 떠 있으면 새로 시작해요."""
         self.slide.stop()
+        self.fade.stop()
         self.hold.stop()
         self.bar.stop()
+        self.setWindowOpacity(1.0)
+        self.title, self.bg, self.fg = str(title or "정시 알림"), str(bg or ""), str(fg or "")
+        self.opacity = max(10, min(100, int(opacity)))
+        self.exit_mode, self.fade_ms = ("slide" if exit_mode == "slide" else "fade"), max(0, int(fade_ms))
         self.now, self.h24 = now, bool(hour24)
         self.k = max(0.4, float(scale) * max(30, min(300, int(size_pct))) / 100.0)      # 위젯 배율 × 알림 크기(%)
         self.state = "up"
@@ -76,6 +85,7 @@ class ChimePopup(QWidget):
         elif self.state == "down":
             self.state = "idle"
             self.hide()
+            self.setWindowOpacity(1.0)
 
     def _bar(self, v):
         self.left = float(v)
@@ -89,6 +99,13 @@ class ChimePopup(QWidget):
         self.bar.stop()
         self.slide.stop()
         self.state = "down"
+        if self.exit_mode == "fade":                            # 제자리에서 서서히 투명해지며 사라져요
+            self.fade.setDuration(max(1, self.fade_ms))
+            self.fade.setEasingCurve(QEasingCurve.InOutQuad)
+            self.fade.setStartValue(1.0)
+            self.fade.setEndValue(0.0)
+            self.fade.start()
+            return
         self.slide.setDuration(self.anim_ms)
         self.slide.setEasingCurve(QEasingCurve.InCubic)
         self.slide.setStartValue(self.pos())
@@ -110,21 +127,28 @@ class ChimePopup(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(0, 0, 0, 7 + (6 - i) * 2))
             p.drawRoundedRect(box.adjusted(-i * 1.6, -i * 1.2, i * 1.6, i * 2.0), rad + i, rad + i)
-        bg = QColor(T.card_bg)
-        bg.setAlpha(240)
+        bg = QColor(self.bg) if self.bg else QColor()
+        if not bg.isValid():
+            bg = QColor(T.card_bg)
+        bg.setAlpha(round(self.opacity * 2.55))                 # 상자 배경의 불투명도 (글자는 그대로 또렷해요)
+        fg = QColor(self.fg) if self.fg else QColor()
+        main = fg if fg.isValid() else QColor(T.text)
+        sub = QColor(main) if fg.isValid() else QColor(T.text2)
+        if fg.isValid():
+            sub.setAlpha(190)
         p.setBrush(bg)
         p.setPen(QPen(T.border, 1))
         p.drawRoundedRect(box, rad, rad)
         x = box.left() + 20 * k
-        p.setPen(QColor(T.text2))
+        p.setPen(sub)
         p.setFont(make_font(round(12 * k)))
-        p.drawText(QRectF(x, box.top() + 12 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter, "정시 알림")
-        p.setPen(QColor(T.text))
+        p.drawText(QRectF(x, box.top() + 12 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter, self.title)
+        p.setPen(main)
         p.setFont(make_font(round(34 * k), True))
         p.drawText(QRectF(x, box.top() + 28 * k, box.width() - 40 * k, 42 * k), Qt.AlignLeft | Qt.AlignVCenter,
-                   fmt_time(self.now.replace(minute=0), self.h24))
+                   fmt_time(self.now.replace(second=0, microsecond=0), self.h24))
         d = self.now
-        p.setPen(QColor(T.text2))
+        p.setPen(sub)
         p.setFont(make_font(round(12 * k)))
         p.drawText(QRectF(x, box.top() + 66 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter,
                    f"{d.month}월 {d.day}일 {DAYS[d.weekday()]}요일")
