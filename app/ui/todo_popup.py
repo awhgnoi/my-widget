@@ -262,8 +262,10 @@ class TodoPopup(QWidget):
             self.update()
         elif isinstance(name, tuple) and name[0] == "edit":
             self.begin_edit(name[1])
+        elif isinstance(name, tuple) and name[0] == "panel":
+            pass
         else:
-            self.commit()
+            self.close_now()                                  # 목록이 아닌 빈 곳을 누르면 저장하고 원래 자리로 줄어들어요
 
     def time_action(self, kind, v):
         """알림 시간 바꾸기: 시(±1시간), 분(±5분), +n분(지금부터), 지우기."""
