@@ -1,6 +1,6 @@
 """전체 관리: 데이터 읽기, 창 보이기/숨기기, 트레이, 설정창 열기."""
+import copy
 import threading
-import os
 import time
 from datetime import datetime
 from urllib.parse import quote
@@ -19,6 +19,7 @@ import ui_style as UI
 import widget_settings as WS
 from appconfig import migrate, load_config, save_config
 from common import (DEFAULT_PLACE, BatteryLoader, EventStore, WeatherLoader, make_font, open_app, open_target)
+from chime import ChimePopup
 from editor import EditOverlay
 from geometry import compute_geo
 from setwindow import SET_LABEL, SetWindow
@@ -28,10 +29,22 @@ from views import (AppsView, BluetoothView, CalendarView, Card, ClockView, Event
 
 
 class AppVolPoller(QObject):
+    """앱별 볼륨 목록을 백그라운드로 읽어요. 읽는 중에는 새로 시작하지 않아요 (오래 걸려도 스레드가 쌓이지 않게)."""
     done = Signal(object)
+    busy = False
 
     def refresh(self):
-        threading.Thread(target=lambda: self.done.emit(media.list_app_sessions()), daemon=True).start()
+        if self.busy:
+            return False
+        self.busy = True
+        threading.Thread(target=self._run, daemon=True).start()
+        return True
+
+    def _run(self):
+        try:
+            self.done.emit(media.list_app_sessions())
+        finally:
+            self.busy = False
 
 
 class LeftOnlyMenu(QMenu):
@@ -46,10 +59,17 @@ class LeftOnlyMenu(QMenu):
 
 class Controller(QObject):
     geocoded = Signal(str, float, float)          # (주소 글, 위도, 경도) — 백그라운드 주소 검색 결과
+    # 값이 바뀌어도 창을 다시 만들 필요가 없는 설정: 쓸 때마다 읽거나(시간·간격·경로 등), after_config 가 따로 반영해요.
+    # 이 목록에 없는 설정이 바뀌면 (모양·배치·장소·프로그램 목록 등) 예전처럼 창을 새로 만들어요.
+    LIVE_KEYS = frozenset({"auto_update", "update_repo", "update_branch", "update_hours", "backup_keep",
+                           "calendar_refresh_min", "weather_refresh_min", "resize_anim_ms", "fade_in_ms", "fade_out_ms",
+                           "hide_delay_sec", "trigger_height", "page_on_show", "suppress", "app_paths", "weather_url",
+                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime"})
 
     def __init__(self, cfg, holidays):
         super().__init__()
         self.cfg, self.holidays = cfg, holidays
+        self._applied = copy.deepcopy(cfg)            # 지금 화면에 반영된 설정 (바뀐 항목만 골라 반영하려고 비교해요)
         LS.set_grid(cfg.get("grid_cols", 4), cfg.get("grid_rows", 11))
         self.layouts = LS.load_layouts()
         self.views = {k: [] for k in LS.IDS}
@@ -90,6 +110,8 @@ class Controller(QObject):
         self.geocoded.connect(self.on_geocoded)
         self.geo = compute_geo(cfg)
         self.place_idx = self.default_place()
+        self.chime = ChimePopup()                     # 정시 알림 (오른쪽 아래에서 올라와요)
+        self._chime_hour = datetime.now().hour
         self.build_windows()
         self.tray = self.make_tray()
         from updater import AutoUpdater
@@ -107,6 +129,9 @@ class Controller(QObject):
         self.b_timer = QTimer(self, interval=int(cfg["bluetooth"]["refresh_min"]) * 60000)
         self.b_timer.timeout.connect(self.bt.refresh)
         self.b_timer.start()
+        self.bk_timer = QTimer(self, interval=20000, singleShot=True)       # 설정을 바꾼 뒤 백업은 마지막 변경 20초 뒤에 한 번만
+        self.bk_timer.timeout.connect(self.backup_now)
+        QApplication.instance().aboutToQuit.connect(self.flush_backup)
         self.store.changed.connect(self.update_all)
         self.refresh_all()
         self.autogeocode()
@@ -231,12 +256,15 @@ class Controller(QObject):
         if self.cfg["bluetooth"]["fetch"]:
             self.bt.refresh()
 
-    def place_key(self, i):
-        p = self.cfg["places"][i]
+    @staticmethod
+    def _pkey(p):
         lat, lon = p.get("lat"), p.get("lon")
         if lat is None or lon is None:
             lat, lon = DEFAULT_PLACE
         return f"{lat},{lon}", lat, lon
+
+    def place_key(self, i):
+        return self._pkey(self.cfg["places"][i])
 
     def refresh_weather(self):
         for i in range(len(self.cfg["places"])):
@@ -350,11 +378,25 @@ class Controller(QObject):
         now = datetime.now()
         for v in self.views["clock"]:
             v.set_now(now)
+        if now.hour != self._chime_hour:                                        # 정각이 되면 알림 (절전에서 한참 뒤에 깨어난 경우는 건너뛰어요)
+            self._chime_hour = now.hour
+            if self.cfg.get("chime", {}).get("on", True) and now.minute < 2:
+                self.show_chime(now)
         if errlog.PENDING and time.monotonic() - self.last_err_note > 60:      # 실행 중 생긴 오류는 트레이 알림으로 알려요
             last = errlog.PENDING[-1]
             errlog.PENDING.clear()
             self.last_err_note = time.monotonic()
             self.notify("오류가 생겼어요", f"{last}\n자세한 내용은 widget.log 에 있어요 (설정 > 상태 점검).")
+
+    def show_chime(self, now=None, hold=None, anim=None):
+        """정시 알림을 띄워요. hold(머무는 초)·anim(오르내리는 ms)을 주면 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
+        ch = self.cfg.get("chime", {})
+        try:
+            hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
+            anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False))
+        except Exception as exc:                              # noqa: BLE001
+            print("정시 알림 표시 실패:", exc)
 
     def notify(self, title, text):
         try:
@@ -363,10 +405,20 @@ class Controller(QObject):
             print("알림 표시 실패:", title, text)
 
     def backup_now(self):
+        self.bk_timer.stop()
         try:
             backup.make_backup(int(self.cfg.get("backup_keep", 10)))
         except Exception as exc:                              # noqa: BLE001
             print("백업 실패:", exc)
+
+    def backup_soon(self):
+        """설정을 바꿀 때마다 백업하면 한 번 만지는 동안 백업이 여러 개 생겨 옛 백업이 밀려나요. 마지막 변경 20초 뒤에 한 번만 만들어요."""
+        self.bk_timer.start()
+
+    def flush_backup(self):
+        """기다리던 백업이 있으면 지금 만들어요 (설정창을 닫거나 프로그램을 끌 때)."""
+        if self.bk_timer.isActive():
+            self.backup_now()
 
     # ───────────── 클릭 ─────────────
     def card_clicked(self, kind):
@@ -679,9 +731,10 @@ class Controller(QObject):
         if not str(c.get("update_repo") or "").strip():
             self.notify("업데이트", "설정 > 일반 > 자동 업데이트에서 저장소 주소를 먼저 적어 주세요.")
             return
-        self.updater.finished.connect(self._update_msg, Qt.SingleShotConnection)
         if not self.updater.run(True):
             self.notify("업데이트", "이미 확인하는 중이에요.")
+            return
+        self.updater.finished.connect(self._update_msg, Qt.SingleShotConnection)      # 확인을 시작했을 때만 연결해요 (연달아 눌러도 안 쌓여요)
 
     def _update_msg(self, res):
         if res.get("status") != "updated":
@@ -707,6 +760,7 @@ class Controller(QObject):
     def _settings_closed(self):
         self.settings = None
         self.last_active = time.monotonic()
+        self.flush_backup()
 
     def open_widget_settings(self, kind):
         if kind not in WS.SCHEMA:
@@ -728,33 +782,51 @@ class Controller(QObject):
     def apply_widget_settings(self):
         """위젯별 설정을 저장하고 바로 반영해요."""
         save_config(self.cfg)
-        self.backup_now()
+        self.backup_soon()
         self.b_timer.setInterval(int(self.cfg["bluetooth"]["refresh_min"]) * 60000)
         self.bt.use_logi = self.cfg["bluetooth"].get("logi", True)
         self.refresh_opts()
         for v in self.views["music"]:
             self.hook_music(v)
-        if self.cfg["bluetooth"].get("fetch"):
-            self.bt.refresh()
+        if self.cfg["bluetooth"] != self._applied.get("bluetooth") and self.cfg["bluetooth"].get("fetch"):
+            self.bt.refresh()                                     # 블루투스 설정을 바꿨을 때만 다시 읽어요 (다른 위젯 설정을 저장할 때는 읽지 않아요)
+        self._applied = copy.deepcopy(self.cfg)
         self.update_all()
 
-    def apply_config(self, cfg):
-        """전체 설정을 저장하고 반영해요 (창을 새로 만들어요)."""
-        self.cfg = migrate(cfg)
+    def apply_config(self, cfg, force=False):
+        """전체 설정을 저장하고 반영해요. 지금 반영된 것과 같으면 아무것도 하지 않고 False 를 돌려줘요.
+        바뀐 항목만 골라 반영해서, 창을 다시 만들거나 날씨·블루투스를 다시 읽는 일은 꼭 필요할 때만 해요."""
+        new = migrate(cfg)
+        old = self._applied
+        if new == old and not force:
+            return False
+        self.cfg = new
         save_config(self.cfg)
-        self.after_config()
+        self._applied = copy.deepcopy(self.cfg)
+        self.after_config(None if force else old)               # force: 불러오기처럼 배치까지 바뀌었을 수 있을 때 전부 새로 반영해요
+        return True
 
     def reload_settings(self):
-        """디스크의 설정·배치·캘린더를 다시 읽어 반영해요 (백업 되돌리기·가져오기 뒤)."""
+        """디스크의 설정·배치·캘린더를 다시 읽어 반영해요 (백업 되돌리기·가져오기 뒤). 전부 새로 읽어요."""
         self.cfg = load_config()
+        self._applied = copy.deepcopy(self.cfg)
         LS.set_grid(self.cfg.get("grid_cols", 4), self.cfg.get("grid_rows", 11))
         self.layouts = LS.load_layouts()
         self.store.reload_colors()
-        self.after_config()
+        self.after_config(None)
 
-    def after_config(self):
+    def calendars_changed(self):
+        """캘린더 목록·주소·색이 바뀌었을 때: 색을 다시 읽고 화면을 고친 뒤 일정을 새로 받아요."""
+        self.store.reload_colors()
+        self.update_all()
+        self.store.refresh(queue=True)
+        self.backup_soon()
+
+    def after_config(self, old=None):
+        """바뀐 설정을 반영해요. old(지난번 반영한 설정)가 있으면 바뀐 항목만, 없으면(불러오기·되돌리기) 전부 새로 해요."""
         cfg = self.cfg
-        self.backup_now()
+        diff = None if old is None else {k for k in set(cfg) | set(old) if cfg.get(k) != old.get(k)}
+        self.backup_soon()
         T.refresh(cfg["theme"], cfg["accent"])
         self.store.reload_colors()
         for t, key in ((self.cal_timer, "calendar_refresh_min"), (self.w_timer, "weather_refresh_min")):
@@ -774,6 +846,28 @@ class Controller(QObject):
         self.place_idx = min(self.place_idx, max(0, len(cfg["places"]) - 1))
         if self.pinned not in self.enabled_sets():
             self.pinned = None
-        self.build_windows()
-        self.refresh_all()
-        self.autogeocode()
+        if diff is None or diff - self.LIVE_KEYS:
+            self.build_windows()                           # 모양·배치·장소·프로그램 목록 등이 바뀌었으면 창을 새로 만들어요
+        else:
+            self.sync_bar()                                # 안내 막대의 위치·표시만 바뀐 경우
+        self.refresh_changed(old, diff)
+
+    def refresh_changed(self, old, diff):
+        """설정을 바꾼 뒤 필요한 자료만 다시 받아요. (설정창에서 값을 하나 바꿀 때마다 날씨·블루투스를 다시 읽지 않게)
+        old 가 없으면(불러오기·되돌리기) 전부 새로 받아요."""
+        cfg = self.cfg
+        if old is None:
+            self.refresh_all()
+            self.autogeocode()
+            return
+        if "places" in diff:
+            before = {self._pkey(p)[0] for p in old.get("places", [])}
+            for i in range(len(cfg["places"])):
+                k, lat, lon = self.place_key(i)
+                if k not in before:                                        # 새로 생겼거나 좌표가 바뀐 장소만 (같은 좌표는 한 번만)
+                    before.add(k)
+                    self.wloader.refresh(k, lat, lon)
+            self.update_weather()
+            self.autogeocode()
+        if "bluetooth" in diff and cfg["bluetooth"].get("fetch"):
+            self.bt.refresh()

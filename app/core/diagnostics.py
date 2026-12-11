@@ -175,7 +175,7 @@ def _files(ctl):
         except OSError:
             tail = []
         bad = [t for t in tail if "Traceback" in t or "Error" in t or "실패" in t]
-        rows.append(_row("실행 기록(widget.log)", WARN if bad else OK, (f"최근 기록에 오류/실패가 있어요:\n" + "\n".join(tail)) if bad else f"{log}"))
+        rows.append(_row("실행 기록(widget.log)", WARN if bad else OK, ("최근 기록에 오류/실패가 있어요:\n" + "\n".join(tail)) if bad else f"{log}"))
     else:
         rows.append(_row("실행 기록(widget.log)", NA, "아직 기록 파일이 없어요"))
     return rows

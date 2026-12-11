@@ -39,16 +39,16 @@ def setup(path):
     class Tee:
         """출력을 widget.log 에 남기고, 콘솔이 있으면(python.exe) 화면에도 그대로 보여 줘요. pythonw 에는 콘솔이 없어서 파일에만 남아요."""
         encoding, errors = "utf-8", "replace"
-        busy = False
+        _local = threading.local()                         # 스레드마다 따로 '기록 중' 표시 (다른 스레드의 출력이 버려지지 않게)
         _widget_tee = True
 
         def __init__(self, orig):
             self.orig = orig
 
         def write(self, s):
-            if Tee.busy:                                   # 기록 중에 또 기록하려는 경우(오류 보고 등)는 건너뛰어요
+            if getattr(Tee._local, "busy", False):         # 기록 중에 또 기록하려는 경우(오류 보고 등)는 건너뛰어요
                 return len(s) if isinstance(s, str) else 0
-            Tee.busy = True
+            Tee._local.busy = True
             try:
                 if s.strip():
                     log.info(s.rstrip())
@@ -58,7 +58,7 @@ def setup(path):
                     except Exception:                      # noqa: BLE001
                         pass
             finally:
-                Tee.busy = False
+                Tee._local.busy = False
             return len(s)
 
         def flush(self):

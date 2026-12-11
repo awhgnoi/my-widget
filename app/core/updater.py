@@ -28,10 +28,31 @@ def _skip(rel: Path):
         or n.endswith("cache.json") or n.startswith("widget.log") or n.endswith((".tmp", ".pyc", ".lnk"))
 
 
-def _get(url, headers=None, timeout=20):
+MAX_ZIP = 50 * 1024 * 1024        # 받는 zip 의 최대 크기 (이보다 크면 잘못된 저장소로 보고 받지 않아요)
+
+
+def _get(url, headers=None, timeout=20, limit=1024 * 1024):
     req = urllib.request.Request(url, headers={"User-Agent": "top-right-widget-updater", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("받을 파일이 너무 커요")
+    return data
+
+
+def explain(exc):
+    """오류를 쉬운 말로 바꿔요."""
+    import socket
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):                       # URLError 의 한 종류라서 먼저 봐요
+        if exc.code == 404:
+            return "저장소(또는 브랜치)를 찾지 못했어요. 이름이 맞는지, 공개(Public) 저장소인지 확인해 주세요."
+        if exc.code in (403, 429):
+            return "GitHub 요청 한도에 걸렸어요. 한두 시간 뒤에 다시 시도해 주세요."
+        return f"GitHub 가 오류를 돌려줬어요 ({exc.code})."
+    if isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError)):
+        return "인터넷에 연결하지 못했어요. 연결을 확인해 주세요."
+    return f"{type(exc).__name__}: {exc}"[:160]
 
 
 def valid_repo(repo: str) -> bool:
@@ -111,6 +132,8 @@ def apply_zip(data: bytes, root=HERE):
         changed += 1
         req = req or rel.name == "requirements.txt"
     cleanup_legacy(root)                                               # 폴더 구조가 바뀐 버전이면 옛 .py 를 치워요
+    import backup
+    backup.prune_code(base=root)                                       # 코드 보관 폴더는 최근 5개만 남겨요
     return changed, (str(bdir) if bdir.exists() else ""), req
 
 
@@ -131,12 +154,12 @@ def check(repo, branch, force=False, apply=True, root=HERE):
             return {"status": "baseline", "msg": "현재 버전을 기준으로 기록했어요. 다음 변경부터 자동으로 받아요", "sha": sha}
         if not apply:
             return {"status": "available", "msg": "새 버전이 있어요", "sha": sha}
-        data = _get(f"{ARCHIVE}/{repo}/zip/{sha}", timeout=60)
+        data = _get(f"{ARCHIVE}/{repo}/zip/{sha}", timeout=60, limit=MAX_ZIP)
         changed, bdir, req = apply_zip(data, root)
         write_state({"repo": repo, "branch": branch, "sha": sha, "checked": time.time(), "applied": time.time()}, root)
         return {"status": "updated", "msg": f"파일 {changed}개를 새로 받았어요", "sha": sha, "changed": changed, "backup": bdir, "req": req}
     except Exception as exc:                                           # noqa: BLE001
-        return {"status": "error", "msg": f"{type(exc).__name__}: {exc}"[:160]}
+        return {"status": "error", "msg": explain(exc)}
 
 
 def peek(repo, branch, root=HERE):
@@ -150,21 +173,22 @@ def peek(repo, branch, root=HERE):
             return {"status": "same", "msg": "최신 버전이에요", "sha": sha}
         return {"status": "available", "msg": "새 버전이 있어요", "sha": sha}
     except Exception as exc:                                           # noqa: BLE001
-        return {"status": "error", "msg": f"{type(exc).__name__}: {exc}"[:160]}
+        return {"status": "error", "msg": explain(exc)}
 
 
 def restart():
-    """새 프로그램을 띄워요. 윈도우는 검은 창 없이 전용 환경의 pythonw 로 2초 뒤에 켜고(지금 프로그램이 끝날 시간을 줘요), 그 외는 지금 파이썬으로 main.py."""
+    """새 프로그램을 띄워요. 윈도우는 검은 창 없이 전용 환경의 pythonw 를 바로 띄우고(지금 프로그램이 끝날 때까지는 새 프로그램이 기다려요), 그 외는 지금 파이썬으로 띄워요."""
     import subprocess
     pyw = HERE / ".venv" / "Scripts" / "pythonw.exe"
     if sys.platform.startswith("win") and pyw.exists():
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        cmd = 'ping -n 3 127.0.0.1 >nul & start "" "%s" "%s"' % (pyw, HERE / "main.py")
-        subprocess.Popen(["cmd", "/c", cmd], cwd=str(HERE), close_fds=True, creationflags=flags)
+        # cmd 를 거치면 따옴표가 \" 로 바뀌어 cmd 가 못 알아봐요 ("\\ 을(를) 찾을 수 없습니다" 창). 그래서 pythonw 를 바로 띄워요.
+        # 이전 프로그램이 끝날 때까지 기다리는 일은 새 프로그램(--after-update)이 직접 해요 (single.py).
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        subprocess.Popen([str(pyw), str(HERE / "main.py"), "--after-update"], cwd=str(HERE), close_fds=True, creationflags=flags)
     elif sys.platform.startswith("win") and (HERE / "run.bat").exists():
-        subprocess.Popen(["cmd", "/c", "start", "/min", "", "cmd", "/c", str(HERE / "run.bat")], cwd=str(HERE), close_fds=True)
+        subprocess.Popen(["cmd", "/c", "start", "/min", "", "cmd", "/c", str(HERE / "run.bat"), "--after-update"], cwd=str(HERE), close_fds=True)
     else:
-        subprocess.Popen([sys.executable, str(HERE / "main.py")], cwd=str(HERE), close_fds=True)
+        subprocess.Popen([sys.executable, str(HERE / "main.py"), "--after-update"], cwd=str(HERE), close_fds=True)
 
 
 class _Worker(QThread):
@@ -181,11 +205,13 @@ class _Worker(QThread):
 class AutoUpdater(QObject):
     """주기적으로 확인하고, 새 버전을 받으면 알림을 띄운 뒤 다시 시작해요."""
     finished = Signal(dict)
+    PEEK_GAP = 300.0           # 읽기만 하는 확인 사이의 최소 간격(초). GitHub 은 로그인 없이는 시간당 60번까지만 받아 줘요
 
     def __init__(self, ctl):
         super().__init__(ctl)
         from PySide6.QtCore import QTimer
         self.ctl, self.worker = ctl, None
+        self._last_peek = -1e9
         self.available = False                 # 새 버전이 있는지 (오른쪽 클릭 메뉴의 '업데이트' 항목이 쓰는 값)
         self.watch = QTimer(self)              # 설정과 상관없이 읽기만 하는 확인 (30분마다)
         self.watch.timeout.connect(self.refresh_available)
@@ -203,11 +229,23 @@ class AutoUpdater(QObject):
             self.timer.start(max(1, int(c.get("update_hours", 6))) * 3600 * 1000)
 
     def set_available(self, res):
-        self.available = res.get("status") == "available"
+        st = res.get("status")
+        if st == "available":
+            self.available = True
+        elif st in ("same", "baseline", "updated"):
+            self.available = False
+        # 오류일 때는 이전 값을 그대로 둬요 (잠깐 인터넷이 끊겼다고 '최신 상태'로 바뀌지 않게)
 
-    def refresh_available(self):
-        """새 버전이 있는지 조용히 확인해 self.available 에 기록해요 (아무것도 바꾸지 않아요)."""
-        return self.peek(self.set_available)
+    def refresh_available(self, force=False):
+        """새 버전이 있는지 조용히 확인해 self.available 에 기록해요 (아무것도 바꾸지 않아요).
+        메뉴를 열 때마다 불러도 5분 안에 이미 확인했으면 다시 묻지 않아요."""
+        now = time.monotonic()
+        if not force and now - self._last_peek < self.PEEK_GAP:
+            return False
+        if self.peek(self.set_available):
+            self._last_peek = now
+            return True
+        return False
 
     def peek(self, callback):
         """새 버전이 있는지만 확인해서 callback(결과) 로 알려 줘요."""
@@ -232,7 +270,7 @@ class AutoUpdater(QObject):
         return True
 
     def _done(self, res):
-        if res.get("status") in ("updated", "same"):
+        if res.get("status") in ("updated", "same", "baseline"):
             self.available = False
         self.finished.emit(res)
         if res.get("status") == "updated":

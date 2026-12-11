@@ -5,9 +5,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QFont
@@ -74,57 +74,62 @@ def open_target(target):
 
 
 _SHORTCUT_CACHE = {}
+_LNK = {"t": 0.0, "items": None}
+_LNK_TTL = 30.0                     # 시작 메뉴 목록을 다시 훑기 전까지 기억해 두는 시간(초)
+
+
+def _shortcut_roots():
+    roots = []
+    for env in ("APPDATA", "PROGRAMDATA"):
+        if os.environ.get(env):
+            roots.append(os.path.join(os.environ[env], "Microsoft", "Windows", "Start Menu", "Programs"))
+    home = os.path.expanduser("~")
+    return roots + [os.path.join(home, "Desktop"), os.path.join(home, "OneDrive", "Desktop"),
+                    os.path.join(home, "바탕 화면"), os.path.join(home, "OneDrive", "바탕 화면")]
+
+
+def _lnk_index():
+    """시작 메뉴·바탕화면의 바로가기 목록 [(이름, 경로)] (훑은 순서). 30초 동안은 폴더를 다시 훑지 않고 기억해 둔 목록을 써요
+    (검색창에 글자를 칠 때마다 폴더 전체를 훑지 않게)."""
+    now = time.monotonic()
+    if _LNK["items"] is not None and now - _LNK["t"] < _LNK_TTL:
+        return _LNK["items"]
+    items = []
+    for root in _shortcut_roots():
+        for dirpath, _dirs, files in os.walk(root):
+            for f in files:
+                if f.lower().endswith(".lnk"):
+                    items.append((f[:-4], os.path.join(dirpath, f)))
+    _LNK["items"], _LNK["t"] = items, now
+    return items
 
 
 def find_shortcut(keywords):
     """시작 메뉴·바탕화면에서 이름에 keywords 중 하나가 들어간 바로가기(.lnk)를 찾아요 (크롬 앱은 보통 여기에 생겨요)."""
     key = tuple(keywords)
-    if key in _SHORTCUT_CACHE:
-        return _SHORTCUT_CACHE[key]
-    roots = []
-    for env in ("APPDATA", "PROGRAMDATA"):
-        if os.environ.get(env):
-            roots.append(os.path.join(os.environ[env], "Microsoft", "Windows", "Start Menu", "Programs"))
-    home = os.path.expanduser("~")
-    roots += [os.path.join(home, "Desktop"), os.path.join(home, "OneDrive", "Desktop"),
-              os.path.join(home, "바탕 화면"), os.path.join(home, "OneDrive", "바탕 화면")]
-    found = ""
-    for root in roots:
-        for dirpath, _dirs, files in os.walk(root):
-            for f in files:
-                if f.lower().endswith(".lnk") and any(k.lower() in f.lower() for k in keywords):
-                    found = os.path.join(dirpath, f)
-                    break
-            if found:
-                break
-        if found:
-            break
-    _SHORTCUT_CACHE[key] = found
-    return found
+    hit = _SHORTCUT_CACHE.get(key)
+    if hit and os.path.exists(hit):
+        return hit
+    low = [k.lower() for k in keywords]
+    for _name, path in _lnk_index():
+        fn = os.path.basename(path).lower()
+        if any(k in fn for k in low):
+            _SHORTCUT_CACHE[key] = path               # 찾은 것만 기억해요 (못 찾은 것은 나중에 설치할 수도 있어서 다시 찾아봐요)
+            return path
+    return ""
 
 
 def search_shortcuts(query, limit=40):
-    """시작 메뉴·바탕화면 바로가기 중 이름에 query 가 들어간 것. [(이름, 경로)] (프로그램 추가 화면의 검색용)"""
+    """시작 메뉴·바탕화면 바로가기 중 이름에 query 가 들어간 것. [(이름, 경로)] 이름순 (프로그램 추가 화면의 검색용)"""
     q = (query or "").strip().lower()
-    roots = []
-    for env in ("APPDATA", "PROGRAMDATA"):
-        if os.environ.get(env):
-            roots.append(os.path.join(os.environ[env], "Microsoft", "Windows", "Start Menu", "Programs"))
-    home = os.path.expanduser("~")
-    roots += [os.path.join(home, "Desktop"), os.path.join(home, "OneDrive", "Desktop"),
-              os.path.join(home, "바탕 화면"), os.path.join(home, "OneDrive", "바탕 화면")]
     out, seen = [], set()
-    for root in roots:
-        for dirpath, _dirs, files in os.walk(root):
-            for f in files:
-                if f.lower().endswith(".lnk") and (not q or q in f.lower()):
-                    name = f[:-4]
-                    if name.lower() not in seen:
-                        seen.add(name.lower())
-                        out.append((name, os.path.join(dirpath, f)))
-                        if len(out) >= limit:
-                            return out
-    return sorted(out, key=lambda v: v[0].lower())
+    for name, path in _lnk_index():
+        low = name.lower()
+        if (not q or q in low) and low not in seen:
+            seen.add(low)
+            out.append((name, path))
+    out.sort(key=lambda v: v[0].lower())
+    return out[:limit]
 
 
 IMAGE_EXT = (".ico", ".png", ".jpg", ".jpeg", ".bmp", ".svg")
@@ -265,6 +270,7 @@ class EventStore(QObject):
     fetched = Signal(object)
     changed = Signal()
     failed = Signal()
+    again = Signal()                      # 받는 도중에 다시 받아 달라는 요청이 있었을 때 (끝난 뒤 메인 스레드에서 한 번 더 받아요)
 
     def __init__(self):
         super().__init__()
@@ -273,9 +279,14 @@ class EventStore(QObject):
         self.error = False
         self.last_ok = None
         self._cmap = {}
+        self._has = False                 # 켜져 있는 캘린더가 하나라도 있는지 (그릴 때마다 파일을 읽지 않게 기억해 둬요)
+        self._busy = False                # 지금 일정을 받는 중인지 (겹쳐서 또 받지 않게)
+        self._queued = False              # 받는 도중에 '다시 받기' 요청이 들어왔는지
+        self._memo = {}                   # 날짜별·구간별 계산 결과 (일정이 바뀌면 비워요)
         self.reload_colors()
         self.fetched.connect(self.set_events)
         self.failed.connect(self._on_failed)
+        self.again.connect(self.refresh)
         self.set_events(calendar_sync.load_cache(), cached=True)
 
     @staticmethod
@@ -294,6 +305,7 @@ class EventStore(QObject):
 
     def set_events(self, raw, cached=False):
         self.events = self._decode(raw)
+        self._memo = {}
         if not cached:
             self.error, self.last_ok = False, datetime.now()
         if raw or not cached:
@@ -301,13 +313,22 @@ class EventStore(QObject):
         self.changed.emit()
 
     def has_calendars(self):
-        return bool(calendar_sync.load_calendars())
+        return self._has
 
     def reload_colors(self):
-        """설정(calendars.json)에 적힌 캘린더 색을 다시 읽어요. 색을 바꾸면 이미 받은 일정에도 바로 적용돼요."""
+        """설정(calendars.json)을 다시 읽어요: 캘린더 색(이미 받은 일정에도 바로 적용)과 '켜진 캘린더가 있는지'를 갱신해요."""
+        cals = calendar_sync.load_calendars()
+        self._has = bool(cals)
         self._cmap = {}
-        for i, c in enumerate(calendar_sync.load_calendars()):
+        for i, c in enumerate(cals):
             self._cmap[c.get("name", "")] = c.get("color") or calendar_sync.PALETTE[i % len(calendar_sync.PALETTE)]
+        self._memo = {}
+
+    def _remember(self, key, value):
+        if len(self._memo) > 96:                  # 너무 많이 쌓이지 않게 가끔 비워요
+            self._memo.clear()
+        self._memo[key] = value
+        return value
 
     def color_of(self, ev):
         return self._cmap.get(ev.get("calendar", "")) or ev.get("color") or "#60a5fa"
@@ -316,7 +337,15 @@ class EventStore(QObject):
         return ev.get("calendar") == "공휴일" or (ev["all_day"] and holidays.get(ev["s"].isoformat()) == ev["title"])
 
     def items_from(self, start, holidays, until=None, include_holidays=True):
-        """start 날짜부터 일정과 휴일을 날짜순으로. [{date, title, time, color, holiday, all_day, ev}]"""
+        """start 날짜부터 일정과 휴일을 날짜순으로. [{date, title, time, color, holiday, all_day, ev}]
+        같은 조건으로 다시 부르면 계산해 둔 결과를 써요 (일정이 바뀌기 전까지). 목록은 복사해서 돌려줘요."""
+        key = ("items", start, until, include_holidays, id(holidays), len(holidays))
+        hit = self._memo.get(key)
+        if hit is None:
+            hit = self._remember(key, self._items_from(start, holidays, until, include_holidays))
+        return list(hit)
+
+    def _items_from(self, start, holidays, until, include_holidays):
         out, seen = [], set()
         for ev in self.events:
             hol = self.is_holiday_event(ev, holidays)
@@ -349,9 +378,18 @@ class EventStore(QObject):
         out.sort(key=lambda v: (v["date"], not v["all_day"], v["time"] or "", v["title"]))
         return out
 
-    def refresh(self):
-        if self.has_calendars():
-            threading.Thread(target=self._run, daemon=True).start()
+    def refresh(self, queue=False):
+        """백그라운드로 일정을 새로 받아요. 이미 받는 중이면 겹쳐서 또 받지 않아요 (queue=True 면 끝난 뒤에 한 번 더 받아요).
+        받기 시작했으면 True."""
+        self.reload_colors()
+        if self._busy:
+            self._queued = self._queued or bool(queue)
+            return False
+        if not self._has:
+            return False
+        self._busy = True
+        threading.Thread(target=self._run, daemon=True).start()
+        return True
 
     def _run(self):
         try:
@@ -359,12 +397,25 @@ class EventStore(QObject):
         except Exception as exc:
             print("일정 새로고침 실패:", exc)
             self.failed.emit()
+        finally:
+            again, self._queued = self._queued, False
+            self._busy = False
+            if again:
+                self.again.emit()
 
     def _on_failed(self):
         self.error = True
         self.changed.emit()
 
     def events_on(self, d):
+        """그날의 일정들 (종일 먼저, 시간순). 달력이 날짜마다 부르므로 계산 결과를 기억해 두고, 목록은 복사해서 돌려줘요."""
+        key = ("on", d)
+        hit = self._memo.get(key)
+        if hit is None:
+            hit = self._remember(key, self._events_on(d))
+        return list(hit)
+
+    def _events_on(self, d):
         out = []
         for ev in self.events:
             if ev["all_day"]:
@@ -413,31 +464,35 @@ class WeatherLoader(QObject):
         super().__init__()
         self.cache = load_json(self.CACHE, {})
         self.busy = set()
+        self._lock = threading.Lock()                # 여러 장소를 동시에 받아도 캐시 파일이 엉키지 않게
 
     def cached(self, key):
         return self.cache.get(key)
 
     def refresh(self, key, lat, lon):
-        if key in self.busy:
-            return
-        self.busy.add(key)
+        with self._lock:
+            if key in self.busy:
+                return
+            self.busy.add(key)
         threading.Thread(target=self._run, args=(key, lat, lon), daemon=True).start()
 
     def _run(self, key, lat, lon):
         try:
             data = weather.fetch_open_meteo(lat, lon)
             data["fetched"] = datetime.now().isoformat(timespec="minutes")
-            self.cache[key] = data
-            try:
-                save_json(self.CACHE, self.cache)
-            except Exception:
-                pass
+            with self._lock:
+                self.cache[key] = data
+                try:
+                    save_json(self.CACHE, self.cache)
+                except Exception:
+                    pass
             self.done.emit(key, data)
         except Exception as exc:
             print("날씨 불러오기 실패:", exc)
             self.failed.emit(key)
         finally:
-            self.busy.discard(key)
+            with self._lock:
+                self.busy.discard(key)
 
 
 class BatteryLoader(QObject):
@@ -451,11 +506,14 @@ class BatteryLoader(QObject):
         self.logi_status = ""
 
     def refresh(self):
-        if not self.busy:
-            threading.Thread(target=self._run, daemon=True).start()
+        """블루투스 배터리를 새로 읽어요. 읽는 중이면 겹쳐서 또 읽지 않아요 (PowerShell 이 두 번 동시에 돌지 않게)."""
+        if self.busy:
+            return False
+        self.busy = True                                   # 스레드가 시작되기 전에 먼저 표시해야 연달아 불러도 한 번만 시작돼요
+        threading.Thread(target=self._run, daemon=True).start()
+        return True
 
     def _run(self):
-        self.busy = True
         self.logi_status = ""
         try:
             devices = [dict(d) for d in bluetooth.fetch_battery(None)]       # 윈도우가 배터리를 알려 주는 기기

@@ -1,5 +1,4 @@
 """화면 배치 계산 (격자 → 화면 좌표), 흐림 배경(윈도우 아크릴), 둥근 영역."""
-import sys
 from collections import namedtuple
 
 from PySide6.QtCore import QRect, QRectF
