@@ -33,16 +33,23 @@ class EditOverlay(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setGeometry(self.geo.screen.geometry())
-        self.bar = None
         from settings_gallery import GalleryPanel
         self.gal = GalleryPanel(ctl, self)
+        self.bar = self.gal
         self.gal.hide()
+        self.ext = None                                   # 위젯 모음에서 끌고 있는 모양 {kind,w,h,pos,rect,preview}
+        self.gal.drag_moved.connect(self.ext_move)
+        self.gal.drag_dropped.connect(self.ext_drop)
+        self.gal.clicked_thumb.connect(self.ext_click)
+        self.gal.page_go.connect(self.go)
+        self.gal.page_add.connect(self.add_page)
+        self.gal.cancel.connect(self.close)
         self.del_btn = QPushButton("삭제", self)       # 현재 페이지 삭제 (격자 오른쪽 위)
-        self.del_btn.setStyleSheet("QPushButton{color:white;background:#e5484d;border:none;border-radius:15px;font-weight:bold;font-size:18px;padding:9px 24px;}"
-                                   "QPushButton:hover{background:#ff5a5f;}QPushButton:disabled{background:rgba(229,72,77,90);color:rgba(255,255,255,140);}")
+        self.del_btn.setStyleSheet("QPushButton{color:#ff7a7f;background:rgba(229,72,77,46);border:none;border-radius:17px;font-weight:bold;font-size:17px;padding:9px 24px;}"
+                                   "QPushButton:hover{background:rgba(229,72,77,90);color:white;}QPushButton:disabled{background:rgba(255,255,255,14);color:rgba(255,255,255,70);}")
         self.del_btn.clicked.connect(self.del_page)
         self.save_btn = QPushButton("저장", self)      # 삭제 오른쪽의 파란 저장 버튼: 간편·전체 배치를 모두 저장하고 닫아요
-        self.save_btn.setStyleSheet("QPushButton{color:white;background:#0a84ff;border:none;border-radius:15px;font-weight:bold;font-size:18px;padding:9px 27px;}"
+        self.save_btn.setStyleSheet("QPushButton{color:white;background:#0a84ff;border:none;border-radius:17px;font-weight:bold;font-size:17px;padding:9px 28px;}"
                                     "QPushButton:hover{background:#2b95ff;}")
         self.save_btn.clicked.connect(self.finish)
         self.build_bar()
@@ -60,93 +67,34 @@ class EditOverlay(QWidget):
         self.build_bar()
         self.update()
 
-    # --- 도구 막대 ---
-    BAR_STYLE = ("QFrame{background:rgba(30,30,34,235);border-radius:21px;}"
-                 "QPushButton{color:white;background:rgba(255,255,255,30);border:none;border-radius:14px;padding:9px 18px;font-size:18px;}"
-                 "QPushButton:hover{background:rgba(255,255,255,60);}"
-                 "QPushButton:disabled{color:rgba(255,255,255,70);background:rgba(255,255,255,12);}"
-                 "QLabel{color:white;font-size:18px;}")
-
+    # --- 위젯 모음 (왼쪽 패널) ---
     def build_bar(self):
-        if self.bar is not None:              # 도구 막대는 매번 새로 만들어요 (예전 것은 바로 치워요)
-            self.bar.hide()
-            self.bar.setParent(None)
-            self.bar.deleteLater()
-        self.bar = QFrame(self)
-        self.bar.setStyleSheet(self.BAR_STYLE)
-        lay = QVBoxLayout(self.bar)
-        lay.setContentsMargins(24, 18, 24, 18)
-        lay.setSpacing(14)
-        r1, r2 = QHBoxLayout(), QHBoxLayout()
-        title = QLabel("위치 설정")
-        title.setStyleSheet("font-weight:bold;font-size:22px;color:white;")
-        r1.addWidget(title)
-        r1.addSpacing(15)
-        for i in range(len(self.pages)):
-            b = QPushButton(f"{i + 1}페이지")
-            if i == self.cur:
-                b.setStyleSheet("background:rgba(80,140,255,200);")
-            b.clicked.connect(lambda _=False, i=i: self.go(i))
-            r1.addWidget(b)
-        if len(self.pages) < LS.MAXP:
-            b = QPushButton("+")
-            b.clicked.connect(self.add_page)
-            r1.addWidget(b)
-        r1.addStretch(1)
-        cancel = QPushButton("취소")
-        cancel.clicked.connect(self.close)
-        r1.addWidget(cancel)
-        lay.addLayout(r1)
-        r2.addWidget(QLabel("박스 추가:"))
-        have = self.pages[self.cur]
-        for wid in LS.IDS:                   # 이미 있는 박스도 칸을 유지한 채 흐리게 보여요 (목록이 움직이지 않게)
-            b = QPushButton(LS.NAMES[wid])
-            b.setEnabled(wid not in have)
-            b.clicked.connect(lambda _=False, wid=wid: self.add_box(wid))
-            r2.addWidget(b)
-        r2.addStretch(1)
-        lay.addLayout(r2)
-        self.msg_label = QLabel(self.msg or "상자를 끌어 옮기고, 오른쪽 아래 모서리로 크기를 바꿔요. 격자 밖에 놓으면 임시 배치예요. 끝나면 오른쪽 위 '저장'을 누르세요.")
-        self.msg_label.setStyleSheet("color:rgba(255,255,255,170);font-size:18px;")
-        self.msg_label.setWordWrap(True)
-        lay.addWidget(self.msg_label)
+        """페이지 전환 줄과 위젯 모음을 맞춰 놓고, 삭제·저장 버튼 자리를 잡아요."""
+        gal = self.gal
+        gal.set_pages(len(self.pages), self.cur, LS.MAXP)
+        gal.say(self.msg)
         sg = self.geo.screen.geometry()
-        sw = sg.width()
         gw0 = LS.COLS * (self.geo.cw + self.geo.g) - self.geo.g
-        room = sw - gw0 - 80                                               # 박스 격자를 가리지 않는 쪽의 가로 여유
-        wide = room >= 900
-        self.bar.setMaximumWidth(min(1500, room) if wide else 1000)
-        self.bar.adjustSize()
+        room = sg.width() - gw0 - 80                                       # 박스 격자를 가리지 않는 쪽의 가로 여유
+        width = max(360, min(1100, room))
         bx = 24 if getattr(self.geo, "side", "right") != "left" else max(24, self.geo.x0 + gw0 + 40)
-        by = 40                                                            # 화면 맨 위에서 띄움
-        self.bar.move(bx, by)
-        self.bar.show()
-        self.place_gallery(wide, bx, by)
+        by = 40
+        gal.setGeometry(bx, by, width, max(260, self.height() - by - 28))
+        gal.show()
+        gal.raise_()
+        if not gal.done:
+            QTimer.singleShot(30, gal.render)
         self.del_btn.setEnabled(len(self.pages) > 1)
         self.del_btn.setText("삭제")
         self.del_btn.adjustSize()
         self.save_btn.adjustSize()
-        gw = LS.COLS * (self.geo.cw + self.geo.g) - self.geo.g
         y = max(4, self.geo.y0 - self.del_btn.height() - 6)
-        self.save_btn.move(self.geo.x0 + gw - self.save_btn.width(), y)
+        self.save_btn.move(self.geo.x0 + gw0 - self.save_btn.width(), y)
         self.del_btn.move(self.save_btn.x() - 8 - self.del_btn.width(), y)
-
-    def place_gallery(self, wide, bx, by):
-        """도구 막대 아래에 크기별 모양 목록을 둬요 (가로 여유가 모자라면 숨겨요)."""
-        if not wide:
-            self.gal.hide()
-            return
-        top = by + self.bar.height() + 16
-        self.gal.setGeometry(bx, top, self.bar.width(), max(200, self.height() - top - 24))
-        self.gal.show()
-        self.gal.raise_()
-        self.bar.raise_()
-        if not self.gal.done:
-            QTimer.singleShot(30, self.gal.render)
 
     def say(self, text):
         self.msg = text
-        self.msg_label.setText(text)
+        self.gal.say(text)
 
     def go(self, i):
         self.cur, self.drag = i, None
@@ -260,16 +208,18 @@ class EditOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 120))
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        p.fillRect(self.rect(), QColor(0, 0, 0, 130))
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
         p.setBrush(Qt.NoBrush)
         for c in range(LS.COLS):
             for r in range(LS.ROWS):
                 p.drawRoundedRect(cell_rect(self.geo, c, r, 1, 1), 8, 8)
-        if self.drag and self.drag.get("preview"):
-            pv = self.drag["preview"]
-            p.setPen(QPen(QColor(255, 255, 255, 200), 2, Qt.DashLine))
-            p.drawRoundedRect(self.px(pv), 14, 14)
+        pv = (self.drag or {}).get("preview") or (self.ext or {}).get("preview")
+        if pv:
+            p.setPen(QPen(QColor(10, 132, 255, 230), 2, Qt.DashLine))
+            p.setBrush(QColor(10, 132, 255, 38))
+            p.drawRoundedRect(self.px(pv), 22 * self.geo.scale, 22 * self.geo.scale)
+            p.setBrush(Qt.NoBrush)
         for wid, b in self.pages[self.cur].items():
             r = self.shown_rect(wid)
             tgt_size = self.box_rect(wid).size()
@@ -310,6 +260,15 @@ class EditOverlay(QWidget):
                 big = (self.hover == (wid, "resize")) or (self.drag and self.drag["id"] == wid and self.drag["what"] == "resize")
                 p.setPen(QPen(QColor(255, 255, 255, 255 if big else 230), 5 if big else 3, Qt.SolidLine, Qt.RoundCap))
                 p.drawArc(QRectF(r.right() - 24, r.bottom() - 24, 22, 22), 270 * 16, 90 * 16)
+        self.paintOver(p)
+
+    def paintOver(self, p):
+        """끌고 있는 모양(반투명)을 마우스 따라 그려요."""
+        ex = self.ext
+        if ex:
+            p.setOpacity(0.8)
+            p.drawPixmap(ex["rect"], self.preview(ex["kind"], ex["rect"].size()))
+            p.setOpacity(1.0)
 
     # --- 마우스 ---
     def hit(self, pos):
@@ -411,7 +370,69 @@ class EditOverlay(QWidget):
                             self.say("자리가 없어서 임시 배치로 남겨 뒀어요. 다른 박스를 줄이거나 지워 주세요.")
         self.update()
 
+    # --- 위젯 모음에서 끌어 놓기 ---
+    def ext_plan(self, kind, w, h, gpos):
+        """끄는 모양이 놓일 자리 계산: (화면 사각형, 들어갈 칸 또는 None)."""
+        pos = self.mapFromGlobal(gpos)
+        size = QRect(0, 0, *self._size_px(w, h)).size()
+        rect = QRect(pos - QPoint(size.width() // 2, size.height() // 2), size)
+        gx0, gy0 = self.geo.x0, self.geo.y0
+        gw, gh = LS.COLS * (self.geo.cw + self.geo.g), LS.ROWS * (self.geo.rh + self.geo.g)
+        spot = None
+        if QRect(gx0, gy0, gw, gh).contains(rect.center()):
+            c, r = self.cell_at(rect.x(), rect.y())
+            c, r = max(0, min(LS.COLS - w, c)), max(0, min(LS.ROWS - h, r))
+            res = LS.resolve(self.pages[self.cur], self.tmp_ids() - {kind}, kind, {"c": c, "r": r, "w": w, "h": h})
+            if res is not None:
+                spot = res[kind]
+        return rect, spot
+
+    def _size_px(self, w, h):
+        return (w * self.geo.cw + (w - 1) * self.geo.g, h * self.geo.rh + (h - 1) * self.geo.g)
+
+    def ext_move(self, kind, w, h, gpos):
+        rect, spot = self.ext_plan(kind, w, h, gpos)
+        self.ext = {"kind": kind, "w": w, "h": h, "rect": rect, "preview": spot}
+        self.update()
+
+    def ext_drop(self, kind, w, h, gpos):
+        rect, spot = self.ext_plan(kind, w, h, gpos)
+        self.ext = None
+        if spot is not None:
+            res = LS.resolve(self.pages[self.cur], self.tmp_ids() - {kind}, kind, spot)
+            if res is not None:
+                self.pages[self.cur] = res
+                self.tmp.pop((self.cur, kind), None)
+                self.say("")
+        elif self.gal.geometry().contains(self.mapFromGlobal(gpos)) is False:
+            self.say("그 자리에는 놓을 수 없어요 (칸이 모자라요).")
+        self.build_bar()
+        self.update()
+
+    def ext_click(self, kind, w, h):
+        """누르기만 하면 그 크기로 빈자리에 넣어요 (이미 있으면 그 박스를 그 크기로 바꿔요)."""
+        page = self.pages[self.cur]
+        old = page.get(kind)
+        spot = LS.find_free(page, self.tmp_ids(), kind, w, h, 0)
+        if spot is None and old:
+            spot = dict(old, w=w, h=h)
+        if spot is None:
+            self.say("자리가 모자라요. 다른 박스를 줄이거나 지우고 다시 해 주세요.")
+            return
+        res = LS.resolve(page, self.tmp_ids() - {kind}, kind, spot)
+        if res is None:
+            self.say("자리가 모자라요. 다른 박스를 줄이거나 지우고 다시 해 주세요.")
+            return
+        self.pages[self.cur] = res
+        self.tmp.pop((self.cur, kind), None)
+        self.say("")
+        self.build_bar()
+        self.update()
+
     def wheelEvent(self, e):
+        if self.gal.isVisible() and self.gal.geometry().contains(e.position().toPoint()):
+            e.accept()                                  # 위젯 모음 위에서는 페이지를 넘기지 않아요
+            return
         self.go(max(0, min(len(self.pages) - 1, self.cur + (-1 if e.angleDelta().y() > 0 else 1))))
 
     def keyPressEvent(self, e):
