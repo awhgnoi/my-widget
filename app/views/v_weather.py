@@ -10,11 +10,13 @@ from vbase import (COND_KO, BaseView, accent_grad, draw_chevron, draw_text, draw
 
 
 def day_label(idx, ds):
-    """idx 0 = 오늘, 1 = 내일, 그 뒤는 해당 요일."""
+    """idx 0 = 오늘, 1 = 내일, 2 = 모레, 그 뒤는 해당 요일."""
     if idx == 0:
         return "오늘"
     if idx == 1:
         return "내일"
+    if idx == 2:
+        return "모레"
     return WEEKDAY_KO[date.fromisoformat(ds).weekday()] + "요일"
 
 
@@ -76,18 +78,31 @@ class WeatherView(BaseView):
             draw_chevron(p, x + tw + 8, y + (px + 6) / 2 + 0.5, 6, "d", T.text3, 1.4)
         self.add_hit(QRectF(x, y, tw + 18, px + 6), "place")
 
+    HEAD_DAYS = 3                                      # 머리에 보여 주는 날 수: 오늘·내일·모레
+
     def _head(self, p, x, y, w, h, big=42):
-        """왼쪽에 큰 기온, 오른쪽에 아이콘·날씨 글자·최고/최저."""
+        """왼쪽에 큰 기온, 오른쪽에 오늘·내일·모레를 가로 한 줄씩 (아이콘 왼쪽, 글자 오른쪽)."""
         d = self.data
         self._place(p, x, y, w * 0.7)
-        draw_text(p, QRectF(x - 1, y + 12, w * 0.55, big + 10), f"{d['temp']}°", big, T.text, True, elide=False)
-        right = x + w
-        draw_weather_icon(p, d["cond"], right - 18, y + 24, 32)
-        if self.opt("show_text", True):
-            draw_text(p, QRectF(right - 90, y + 38, 90, 16), COND_KO.get(d["cond"], ""), 13, T.text_hi, True, Qt.AlignRight | Qt.AlignVCenter)
-        if d.get("days"):
-            t = d["days"][0]
-            draw_text(p, QRectF(right - 90, y + 54, 90, 14), f"{t['high']}° / {t['low']}°", 10, T.text2, False, Qt.AlignRight | Qt.AlignVCenter)
+        draw_text(p, QRectF(x - 1, y + 12, w * 0.5, big + 10), f"{d['temp']}°", big, T.text, True, elide=False)
+        days = (d.get("days") or [])[:self.HEAD_DAYS]
+        if not days:
+            return
+        bw = min(w * 0.60, 190.0)
+        x0 = x + w - bw
+        rh = (h - 2.0) / len(days)
+        show_text = self.opt("show_text", True)
+        for i, day in enumerate(days):
+            ry = y + 2 + i * rh
+            cond = d["cond"] if i == 0 else day["cond"]                   # 오늘은 지금 날씨, 나머지는 그날 예보
+            draw_text(p, QRectF(x0, ry, 30, rh), day_label(i, day["date"]), 10.5, T.text_hi, True, Qt.AlignLeft | Qt.AlignVCenter)
+            draw_weather_icon(p, cond, x0 + 42, ry + rh / 2, min(20.0, rh * 0.9))
+            hl = f"{day['high']}° / {day['low']}°"
+            hw = text_w(hl, 10) + 2
+            draw_text(p, QRectF(x0 + bw - hw, ry, hw, rh), hl, 10, T.text2, False, Qt.AlignRight | Qt.AlignVCenter, elide=False)
+            tx = x0 + 56
+            if show_text and x0 + bw - hw - 4 - tx >= 26:
+                draw_text(p, QRectF(tx, ry, x0 + bw - hw - 4 - tx, rh), COND_KO.get(cond, ""), 10.5, T.text_hi, i == 0, Qt.AlignLeft | Qt.AlignVCenter)
 
     def _chips(self, p, x, y, w):
         d = self.data
@@ -275,7 +290,7 @@ class WeatherView(BaseView):
             self._chips(p, 0, y + 2, w)
             y += 26
         rows_h = h - y - reserve
-        self._rows(p, QRectF(0, y, w, rows_h), 1, 7, 24.0, 30.0)
+        self._rows(p, QRectF(0, y, w, rows_h), self.HEAD_DAYS, 7, 24.0, 30.0)
         self._note(p, 0, h - 14, w)
 
     def _wide(self, p, w, h):
@@ -292,5 +307,5 @@ class WeatherView(BaseView):
         x = half + 8
         p.setPen(QPen(T.divider, 1))
         p.drawLine(QPointF(x, 4), QPointF(x, h - reserve - 4))
-        self._rows(p, QRectF(x + 9, 0, w - x - 9, h - reserve), 1, 7, 30.0, 46.0)
+        self._rows(p, QRectF(x + 9, 0, w - x - 9, h - reserve), self.HEAD_DAYS, 7, 30.0, 46.0)
         self._note(p, 0, h - 14, w)
