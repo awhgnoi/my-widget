@@ -7,6 +7,8 @@ from common import fmt_time, make_font
 from theme import T
 
 DAYS = "월화수목금토일"
+PLACES = (("top_center", "위쪽 가운데"), ("top_right", "위쪽 오른쪽"), ("top_left", "위쪽 왼쪽"),
+          ("bottom_center", "아래쪽 가운데"), ("bottom_right", "아래쪽 오른쪽"), ("bottom_left", "아래쪽 왼쪽"))
 PAD = 14                                    # 그림자가 들어갈 바깥 여백(px)
 
 
@@ -29,8 +31,8 @@ class ChimePopup(QWidget):
         self.hold = QTimer(self, singleShot=True)
         self.hold.timeout.connect(self.leave)
 
-    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False):
-        """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율. 이미 떠 있으면 새로 시작해요."""
+    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False, place="top_center"):
+        """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율, place: 위치(PLACES). 위쪽이면 위에서 내려오고 아래쪽이면 아래에서 올라와요. 이미 떠 있으면 새로 시작해요."""
         self.slide.stop()
         self.hold.stop()
         self.bar.stop()
@@ -40,10 +42,17 @@ class ChimePopup(QWidget):
         self.resize(w, h)
         sg, ag = screen.geometry(), screen.availableGeometry()
         margin = round(14 * self.k)
-        x = ag.right() + 1 - w + PAD - margin                   # 안쪽 상자가 작업 영역 오른쪽 아래에서 margin 만큼 떨어지게
-        y = ag.bottom() + 1 - h + PAD - margin
+        top = str(place).startswith("top")
+        side = str(place).split("_")[-1]
+        if side == "left":                                      # 안쪽 상자가 작업 영역 가장자리에서 margin 만큼 떨어지게
+            x = ag.left() - PAD + margin
+        elif side == "right":
+            x = ag.right() + 1 - w + PAD - margin
+        else:
+            x = ag.left() + (ag.width() - w) // 2
+        y = ag.top() - PAD + margin if top else ag.bottom() + 1 - h + PAD - margin
         self.rest = QPoint(x, y)
-        self.below = QPoint(x, sg.bottom() + 1)                 # 화면 맨 아래 바깥 (여기서 올라와요)
+        self.below = QPoint(x, sg.top() - h if top else sg.bottom() + 1)   # 화면 바깥 (위쪽이면 위, 아래쪽이면 아래에서 와요)
         self.hold_ms = max(500, int(float(hold_sec) * 1000))
         self.anim_ms = max(0, int(anim_ms))
         self.left = 1.0

@@ -13,6 +13,7 @@ import calendar_sync
 import layout_store as LS
 import ui_style as UI
 from appconfig import DEFAULT_CONFIG, from_raw
+from chime import PLACES
 from common import BASE, load_json
 from settings_apps import AppsTab
 from settings_cals import CalendarsTab
@@ -258,9 +259,14 @@ class SettingsDialog(QDialog):
         self.chime_hold.setDecimals(1)
         self.chime_hold.setSuffix(" 초")
         self.chime_hold.setValue(float(ch.get("hold_sec", 5.0)))
+        self.chime_place = QComboBox()
+        for v, t in PLACES:
+            self.chime_place.addItem(t, v)
+        self.chime_place.setCurrentIndex(max(0, self.chime_place.findData(ch.get("place", "top_center"))))
         prev = QPushButton("미리 보기")
-        prev.clicked.connect(lambda: self.ctl.show_chime(hold=self.chime_hold.value()))
-        UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 화면 오른쪽 아래에서 올라왔다가 아래로 내려가요.")
+        prev.clicked.connect(lambda: self.ctl.show_chime(hold=self.chime_hold.value(), place=self.chime_place.currentData()))
+        UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 알림 상자가 나타났다가 정해 둔 시간 뒤에 사라져요.")
+        UI.row(f6, "나타나는 위치", self.chime_place, "위쪽은 위에서 내려오고, 아래쪽은 아래에서 올라와요. 위젯이 있는 모니터에 나타나요.")
         UI.row(f6, "머무는 시간", self.chime_hold, "올라온 뒤 내려가기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 내려가요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
@@ -504,7 +510,7 @@ class SettingsDialog(QDialog):
         c["panel_background"], c["shadow"] = self.sw_panel.isChecked(), self.sw_shadow.isChecked()
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.pos.currentData()
-        c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), "on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1)}
+        c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), "on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1), "place": self.chime_place.currentData()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
                          "require_key": self.sup_key.currentData()}
