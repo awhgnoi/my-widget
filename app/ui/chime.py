@@ -13,6 +13,8 @@ PAD = 14                                    # 그림자가 들어갈 바깥 여�
 
 
 class ChimePopup(QWidget):
+    BASE_W, BASE_H = 300, 102                      # 기본 크기(px, 배율 1.0 기준). 하위 팝업은 바꿔 써요
+
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -48,7 +50,7 @@ class ChimePopup(QWidget):
         self.now, self.h24 = now, bool(hour24)
         self.k = max(0.4, float(scale) * max(30, min(300, int(size_pct))) / 100.0)      # 위젯 배율 × 알림 크기(%)
         self.state = "up"
-        w, h = round(300 * self.k) + PAD * 2, round(102 * self.k) + PAD * 2
+        w, h = round(self.BASE_W * self.k) + PAD * 2, round(self.BASE_H * self.k) + PAD * 2
         self.resize(w, h)
         sg, ag = screen.geometry(), screen.availableGeometry()
         margin = round(14 * self.k)
@@ -120,6 +122,13 @@ class ChimePopup(QWidget):
             return
         k = self.k
         p = QPainter(self)
+        box, main, sub = self.draw_frame(p)
+        self.draw_content(p, box, k, main, sub)
+        p.end()
+
+    def draw_frame(self, p):
+        """그림자·배경 상자를 그리고 (상자, 글자색, 보조 글자색)을 돌려줘요."""
+        k = self.k
         p.setRenderHint(QPainter.Antialiasing)
         box = QRectF(PAD, PAD, self.width() - PAD * 2, self.height() - PAD * 2)
         rad = 18 * k
@@ -139,6 +148,9 @@ class ChimePopup(QWidget):
         p.setBrush(bg)
         p.setPen(QPen(T.border, 1))
         p.drawRoundedRect(box, rad, rad)
+        return box, main, sub
+
+    def draw_content(self, p, box, k, main, sub):
         x = box.left() + 20 * k
         p.setPen(sub)
         p.setFont(make_font(round(12 * k)))
@@ -156,4 +168,3 @@ class ChimePopup(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(T.accent))
         p.drawRoundedRect(QRectF(x, box.bottom() - 12 * k, max(0.0, bw), 3 * k), 1.5 * k, 1.5 * k)
-        p.end()

@@ -345,6 +345,38 @@ class SettingsDialog(QDialog):
         lay.addLayout(f6)
         lay.addWidget(hline())
 
+        lay.addWidget(UI.title("에어팟 팝업"))
+        ap = c.get("airpods", {})
+        f7 = UI.left_form()
+        self.sw_ap = UI.Switch()
+        self.sw_ap.setChecked(bool(ap.get("on", True)))
+        self.ap_place = QComboBox()
+        for key, label in PLACES:
+            self.ap_place.addItem(label, key)
+        self.ap_place.setCurrentIndex(max(0, self.ap_place.findData(ap.get("place", "top_center"))))
+        self.ap_hold = QDoubleSpinBox()
+        self.ap_hold.setRange(1.0, 60.0)
+        self.ap_hold.setSingleStep(0.5)
+        self.ap_hold.setDecimals(1)
+        self.ap_hold.setSuffix(" 초")
+        self.ap_hold.setValue(float(ap.get("hold_sec", 6.0)))
+        self.ap_rssi = QComboBox()
+        for v, label in ((-55, "아주 가까이 (바로 옆)"), (-70, "가까이 (기본)"), (-85, "조금 멀어도")):
+            self.ap_rssi.addItem(label, v)
+        self.ap_rssi.setCurrentIndex(max(0, self.ap_rssi.findData(int(ap.get("min_rssi", -70)))))
+        self.ap_status = UI.hint("")
+        ap_prev = QPushButton("미리 보기")
+        ap_prev.clicked.connect(self.ap_preview)
+        UI.row(f7, "에어팟 팝업", self.sw_ap, "에어팟 케이스 뚜껑을 열거나 귀에서 빼면 배터리 팝업을 띄워요. 에어팟이 보내는 블루투스 신호를 읽는 방식이에요.")
+        UI.row(f7, "나타나는 위치", self.ap_place, "색·크기·투명도·사라지는 방식은 위의 '정시 알림' 설정을 따라요.")
+        UI.row(f7, "머무는 시간", self.ap_hold, "팝업이 떠 있는 시간이에요. 누르면 바로 사라져요.")
+        UI.row(f7, "인식 거리", self.ap_rssi, "신호가 이 정도 이상 셀 때만 반응해요. 다른 사람의 에어팟이 잡히면 '가까이'를 더 좁혀 보세요.")
+        f7.addRow("", self.ap_status)
+        f7.addRow("", ap_prev)
+        lay.addLayout(f7)
+        self.ap_refresh_status()
+        lay.addWidget(hline())
+
         lay.addWidget(UI.title("시작"))
         f4 = UI.left_form()
         self.auto = UI.Switch()
@@ -575,6 +607,24 @@ class SettingsDialog(QDialog):
         self.load_prof()
 
     # ───────────── 저장 ─────────────
+    def ap_refresh_status(self):
+        import airpods
+        r = airpods.WATCHER.latest(600)
+        txt = f"상태: {airpods.WATCHER.status}"
+        if r:
+            f = lambda v: f"{v}%" if v >= 0 else "?"
+            txt += f" · 마지막으로 읽은 값: 왼쪽 {f(r['left'])}, 오른쪽 {f(r['right'])}, 케이스 {f(r['case'])}"
+        self.ap_status.setText(txt)
+
+    def ap_conf(self):
+        return {"on": self.sw_ap.isChecked(), "place": self.ap_place.currentData(), "hold_sec": round(self.ap_hold.value(), 1),
+                "min_rssi": int(self.ap_rssi.currentData())}
+
+    def ap_preview(self):
+        import airpods
+        r = airpods.WATCHER.latest(600) or {"left": 100, "right": 100, "case": 90, "charging_left": True, "charging_right": False, "charging_case": False}
+        self.ctl.show_airpods(r, conf=self.ap_conf())
+
     def chime_add_time(self):
         t = f"{self.chime_h.value():02d}:{self.chime_m.value():02d}"
         have = [self.chime_list.item(i).text() for i in range(self.chime_list.count())]
@@ -604,6 +654,7 @@ class SettingsDialog(QDialog):
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
+        c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
                          "require_key": self.sup_key.currentData()}
