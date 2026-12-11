@@ -9,7 +9,8 @@ from functools import lru_cache
 from PySide6.QtCore import Property, QPointF, QRectF, Qt, Signal
 
 from anim import Anim
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker,
+                           QPen)
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from common import make_font
@@ -381,61 +382,91 @@ def draw_transport_icon(p, kind, cx, cy, size, color):
 COND_KO = {"clear": "맑음", "partly": "구름 많음", "cloudy": "흐림", "rain": "비", "snow": "눈", "thunder": "뇌우"}
 
 
+def _cloud_path(cx, cy, s, sc=1.0):
+    """구름 윤곽 하나로 합친 경로 (왼쪽 작은 둔덕, 가운데 큰 둔덕, 오른쪽 둔덕, 평평한 바닥)."""
+    path = QPainterPath()
+    path.setFillRule(Qt.WindingFill)                 # 겹친 도형을 하나의 바깥 윤곽으로 합쳐요
+    k = s * sc
+    path.addEllipse(QPointF(cx - 0.24 * k, cy + 0.05 * k + 0.045 * k), 0.17 * k, 0.17 * k)
+    path.addEllipse(QPointF(cx + 0.02 * k, cy - 0.07 * k + 0.045 * k), 0.25 * k, 0.25 * k)
+    path.addEllipse(QPointF(cx + 0.27 * k, cy + 0.07 * k + 0.045 * k), 0.16 * k, 0.16 * k)
+    path.addRoundedRect(QRectF(cx - 0.40 * k, cy + 0.05 * k + 0.045 * k, 0.83 * k, 0.18 * k), 0.09 * k, 0.09 * k)
+    return path.simplified()
+
+
 def draw_weather_icon(p, cond, cx, cy, s):
-    """날씨 아이콘을 도형으로 그려요 (s = 아이콘 크기)."""
-    s = s * 1.3                                     # 해·구름 모양을 크게
+    """날씨 아이콘을 선으로 그려요 (s = 아이콘 크기). 구름은 글자색 윤곽선, 해·번개는 주황, 비는 파랑, 눈은 하늘색."""
+    s = s * 1.15
+    lw = max(1.3, s * 0.058)
+    line = QColor(T.text)
+    orange, rain_c, snow_c = QColor("#f5a623"), QColor("#2f7fd8"), QColor("#6bbfe0")
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
 
-    def sun(dx, dy, r):
-        p.setPen(QPen(QColor("#fbbf24"), max(1.2, s * 0.05), Qt.SolidLine, Qt.RoundCap))
+    def pen(col, w=None):
+        p.setPen(QPen(col, w or lw, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+
+    def sun(x, y, r, clip=None):
+        p.save()
+        if clip is not None:
+            p.setClipPath(clip)
+        pen(orange)
+        p.drawEllipse(QPointF(x, y), r, r)
         for k in range(8):
             a = k * math.pi / 4
-            p.drawLine(QPointF(cx + dx + math.cos(a) * r * 1.35, cy + dy + math.sin(a) * r * 1.35),
-                       QPointF(cx + dx + math.cos(a) * r * 1.75, cy + dy + math.sin(a) * r * 1.75))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#fbbf24"))
-        p.drawEllipse(QPointF(cx + dx, cy + dy), r, r)
+            p.drawLine(QPointF(x + math.cos(a) * r * 1.5, y + math.sin(a) * r * 1.5),
+                       QPointF(x + math.cos(a) * r * 1.95, y + math.sin(a) * r * 1.95))
+        p.restore()
 
-    def cloud(dx, dy, color):
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(cx + dx - 0.17 * s, cy + dy + 0.06 * s), 0.19 * s, 0.19 * s)
-        p.drawEllipse(QPointF(cx + dx + 0.02 * s, cy + dy - 0.06 * s), 0.24 * s, 0.24 * s)
-        p.drawEllipse(QPointF(cx + dx + 0.2 * s, cy + dy + 0.06 * s), 0.17 * s, 0.17 * s)
-        p.drawRoundedRect(QRectF(cx + dx - 0.36 * s, cy + dy + 0.05 * s, 0.73 * s, 0.2 * s), 0.1 * s, 0.1 * s)
+    def cloud(dy=0.0, sc=1.0, ox=0.0):
+        path = _cloud_path(cx + ox, cy + dy, s, sc)
+        pen(line)
+        p.drawPath(path)
+        return path
 
     if cond == "clear":
-        sun(0, 0, 0.2 * s)
+        sun(cx, cy, 0.2 * s)
     elif cond == "partly":
-        sun(-0.13 * s, -0.12 * s, 0.14 * s)
-        cloud(0.06 * s, 0.1 * s, T.cloud["partly"])
+        cl = _cloud_path(cx - 0.1 * s, cy + 0.14 * s, s, 0.78)
+        big = QPainterPath()
+        big.addRect(QRectF(cx - s, cy - s, 2 * s, 2 * s))
+        gap = QPainterPathStroker()
+        gap.setWidth(lw * 2.6)
+        cut = big.subtracted(cl.united(gap.createStroke(cl)))                          # 구름 뒤로 해가 가려지게 구름 둘레를 비워요
+        sun(cx + 0.18 * s, cy - 0.17 * s, 0.14 * s, cut)
+        pen(line)
+        p.drawPath(cl)
     elif cond == "cloudy":
-        cloud(0, 0, T.cloud["cloudy"])
+        cloud(0.0)
     elif cond == "rain":
-        cloud(0, -0.1 * s, T.cloud["rain"])
-        p.setPen(QPen(QColor(T.rain_drop), max(1.4, s * 0.06), Qt.SolidLine, Qt.RoundCap))
-        for dx in (-0.15, 0.0, 0.15):
-            p.drawLine(QPointF(cx + dx * s, cy + 0.2 * s), QPointF(cx + (dx - 0.05) * s, cy + 0.36 * s))
+        cloud(-0.12 * s)
+        pen(rain_c, lw * 1.15)
+        for dx in (-0.14, 0.02, 0.18):
+            p.drawLine(QPointF(cx + dx * s + 0.05 * s, cy + 0.2 * s), QPointF(cx + dx * s - 0.02 * s, cy + 0.4 * s))
     elif cond == "snow":
-        cloud(0, -0.1 * s, T.cloud["snow"])
+        cloud(-0.12 * s)
+        pen(snow_c, lw * 0.9)
+        fx, fy, r = cx, cy + 0.3 * s, 0.09 * s
+        for k in range(3):
+            a = k * math.pi / 3 + math.pi / 6
+            p.drawLine(QPointF(fx + math.cos(a) * r, fy + math.sin(a) * r), QPointF(fx - math.cos(a) * r, fy - math.sin(a) * r))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(T.snow_dot))
-        for dx, dy in ((-0.15, 0.28), (0.0, 0.34), (0.15, 0.28)):
-            p.drawEllipse(QPointF(cx + dx * s, cy + dy * s), 0.045 * s, 0.045 * s)
+        p.setBrush(snow_c)
+        for dx in (-0.2, 0.2):
+            p.drawEllipse(QPointF(cx + dx * s, fy + 0.02 * s), 0.028 * s, 0.028 * s)
     elif cond == "thunder":
-        cloud(0, -0.1 * s, T.cloud["thunder"])
+        cloud(-0.12 * s)
+        pen(orange, lw * 1.1)
         bolt = QPainterPath()
-        bolt.moveTo(cx + 0.04 * s, cy + 0.14 * s)
-        bolt.lineTo(cx - 0.08 * s, cy + 0.32 * s)
-        bolt.lineTo(cx, cy + 0.32 * s)
-        bolt.lineTo(cx - 0.04 * s, cy + 0.46 * s)
-        bolt.lineTo(cx + 0.12 * s, cy + 0.24 * s)
-        bolt.lineTo(cx + 0.03 * s, cy + 0.24 * s)
-        bolt.closeSubpath()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#fbbf24"))
+        bolt.moveTo(cx + 0.07 * s, cy + 0.14 * s)
+        bolt.lineTo(cx - 0.05 * s, cy + 0.3 * s)
+        bolt.lineTo(cx + 0.04 * s, cy + 0.3 * s)
+        bolt.lineTo(cx - 0.06 * s, cy + 0.46 * s)
         p.drawPath(bolt)
+        pen(rain_c, lw * 1.0)
+        for dx in (-0.2, 0.2):
+            p.drawLine(QPointF(cx + dx * s + 0.03 * s, cy + 0.24 * s), QPointF(cx + dx * s - 0.02 * s, cy + 0.36 * s))
     p.restore()
 
 

@@ -78,31 +78,30 @@ class WeatherView(BaseView):
             draw_chevron(p, x + tw + 8, y + (px + 6) / 2 + 0.5, 6, "d", T.text3, 1.4)
         self.add_hit(QRectF(x, y, tw + 18, px + 6), "place")
 
-    HEAD_DAYS = 3                                      # 머리에 보여 주는 날 수: 오늘·내일·모레
+    HEAD_DAYS = 1                                      # 머리는 '오늘'만: 지금 기온, 날씨 아이콘, 오늘 최고·최저. 내일부터는 오른쪽(또는 아래) 목록
 
     def _head(self, p, x, y, w, h, big=42):
-        """왼쪽에 큰 기온, 오른쪽에 오늘·내일·모레를 가로 한 줄씩 (아이콘 왼쪽, 글자 오른쪽)."""
+        """왼쪽: 장소, 큰 현재 기온, 날씨 아이콘 + 오늘 '최고° / 최저°' 숫자만 (아이콘 왼쪽, 숫자 오른쪽)."""
         d = self.data
-        self._place(p, x, y, w * 0.7)
-        draw_text(p, QRectF(x - 1, y + 12, w * 0.5, big + 10), f"{d['temp']}°", big, T.text, True, elide=False)
-        days = (d.get("days") or [])[:self.HEAD_DAYS]
+        self._place(p, x, y, w * 0.9)
+        draw_text(p, QRectF(x - 1, y + 12, w * 0.55, big + 10), f"{d['temp']}°", big, T.text, True, elide=False)
+        days = d.get("days") or []
         if not days:
             return
-        bw = min(w * 0.60, 190.0)
-        x0 = x + w - bw
-        rh = (h - 2.0) / len(days)
-        show_text = self.opt("show_text", True)
-        for i, day in enumerate(days):
-            ry = y + 2 + i * rh
-            cond = d["cond"] if i == 0 else day["cond"]                   # 오늘은 지금 날씨, 나머지는 그날 예보
-            draw_text(p, QRectF(x0, ry, 30, rh), day_label(i, day["date"]), 10.5, T.text_hi, True, Qt.AlignLeft | Qt.AlignVCenter)
-            draw_weather_icon(p, cond, x0 + 42, ry + rh / 2, min(20.0, rh * 0.9))
-            hl = f"{day['high']}° / {day['low']}°"
-            hw = text_w(hl, 10) + 2
-            draw_text(p, QRectF(x0 + bw - hw, ry, hw, rh), hl, 10, T.text2, False, Qt.AlignRight | Qt.AlignVCenter, elide=False)
-            tx = x0 + 56
-            if show_text and x0 + bw - hw - 4 - tx >= 26:
-                draw_text(p, QRectF(tx, ry, x0 + bw - hw - 4 - tx, rh), COND_KO.get(cond, ""), 10.5, T.text_hi, i == 0, Qt.AlignLeft | Qt.AlignVCenter)
+        t = days[0]
+        hl = f"{t['high']}° / {t['low']}°"                                    # 글자 없이 '최고 / 최저' 숫자만
+        lw = text_w(hl, 11, True) + 2
+        isz = 32.0
+        bw = isz + 8 + lw
+        bx = x + w - bw
+        if bx < x + text_w(f"{d['temp']}°", big, True) + 6:                  # 자리가 모자라면 아이콘만 줄여서 오른쪽 끝에
+            isz = 22.0
+            bw = isz + 6 + lw
+            bx = x + w - bw
+        cy = y + 12 + (big + 10) / 2
+        draw_weather_icon(p, d["cond"], bx + isz / 2, cy, isz)
+        tx = bx + isz + 6
+        draw_text(p, QRectF(tx, cy - 8, lw, 16), hl, 11, T.text, True, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
 
     def _chips(self, p, x, y, w):
         d = self.data
