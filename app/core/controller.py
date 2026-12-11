@@ -111,7 +111,8 @@ class Controller(QObject):
         self.geo = compute_geo(cfg)
         self.place_idx = self.default_place()
         self.chime = ChimePopup()                     # 정시 알림 (오른쪽 아래에서 올라와요)
-        self._chime_hour = datetime.now().hour
+        _n = datetime.now()
+        self._chime_key = (_n.day, _n.hour, _n.minute)        # 마지막으로 알림 여부를 살핀 '분'
         self.build_windows()
         self.tray = self.make_tray()
         from updater import AutoUpdater
@@ -379,25 +380,32 @@ class Controller(QObject):
         now = datetime.now()
         for v in self.views["clock"]:
             v.set_now(now)
-        if now.hour != self._chime_hour:                                        # 정각이 되면 알림 (절전에서 한참 뒤에 깨어난 경우는 건너뛰어요)
-            self._chime_hour = now.hour
-            if self.cfg.get("chime", {}).get("on", True) and now.minute < 2:
-                self.show_chime(now)
+        key = (now.day, now.hour, now.minute)
+        if key != self._chime_key:                                              # 분이 바뀔 때마다 한 번: 정각이거나 정해 둔 시간이면 알림
+            self._chime_key = key
+            ch = self.cfg.get("chime", {})
+            hhmm = f"{now.hour:02d}:{now.minute:02d}"
+            if now.minute == 0 and ch.get("on", True):
+                self.show_chime(now, title="정시 알림")
+            elif ch.get("times_on", True) and hhmm in (ch.get("times") or []):
+                self.show_chime(now, title="시간 알림")
         if errlog.PENDING and time.monotonic() - self.last_err_note > 60:      # 실행 중 생긴 오류는 트레이 알림으로 알려요
             last = errlog.PENDING[-1]
             errlog.PENDING.clear()
             self.last_err_note = time.monotonic()
             self.notify("오류가 생겼어요", f"{last}\n자세한 내용은 widget.log 에 있어요 (설정 > 상태 점검).")
 
-    def show_chime(self, now=None, hold=None, anim=None, place=None, size=None):
-        """정시 알림을 띄워요. hold(머무는 초)·anim(오르내리는 ms)을 주면 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
-        ch = self.cfg.get("chime", {})
+    def show_chime(self, now=None, hold=None, anim=None, place=None, size=None, conf=None, title="정시 알림"):
+        """알림을 띄워요. hold·anim·place·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
+        ch = {**self.cfg.get("chime", {}), **(conf or {})}
         try:
             hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
             anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
             place = ch.get("place", "top_center") if place is None else place
             size = int(ch.get("size_pct", 100)) if size is None else int(size)
-            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place, size)
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place, size,
+                               title, ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
+                               ch.get("exit", "fade"), int(ch.get("fade_ms", 600)))
         except Exception as exc:                              # noqa: BLE001
             print("정시 알림 표시 실패:", exc)
 
