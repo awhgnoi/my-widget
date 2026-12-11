@@ -1,13 +1,13 @@
 """블루투스 배터리 박스와 프로그램 바로가기 박스."""
 import colorsys
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMenu, QToolTip
 
 from common import find_shortcut, open_target, resolve_icon
 from theme import T
-from vbase import (BaseView, css_color, device_kind, draw_device_icon, draw_ring, draw_text, font, text_w, with_alpha)
+from vbase import BaseView, css_color, device_kind, draw_device_icon, draw_ring, draw_text
 
 
 # ───────────────────────── 블루투스 ─────────────────────────

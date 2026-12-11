@@ -12,7 +12,7 @@ from anim import Anim
 from common import resolve_icon
 from theme import T
 from vbase import (BaseView, draw_chevron, draw_marquee, draw_ring, draw_slider, draw_speaker, draw_text,
-                   draw_transport_icon, draw_wave, font, text_w, with_alpha)
+                   draw_transport_icon, draw_wave, text_w, with_alpha)
 
 
 def clock_text(sec):

@@ -6,7 +6,7 @@ from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainterPath, QPen
 
 from common import WEEKDAY_KO
 from theme import T
-from vbase import (COND_KO, BaseView, accent_grad, draw_chevron, draw_text, draw_weather_icon, font, text_w, with_alpha)
+from vbase import (COND_KO, BaseView, accent_grad, draw_chevron, draw_text, draw_weather_icon, text_w, with_alpha)
 
 
 def day_label(idx, ds):
@@ -228,7 +228,6 @@ class WeatherView(BaseView):
         x0, rh = 104.0, h / 3.0
         for i, day in enumerate(days):
             y = i * rh
-            wd = date.fromisoformat(day["date"]).weekday()
             draw_text(p, QRectF(x0, y, 30, rh), day_label(i + 1, day["date"]), 10.5, T.text_hi, True)
             draw_weather_icon(p, day["cond"], x0 + 42, y + rh / 2, 13)
             if self.opt("show_text", True):

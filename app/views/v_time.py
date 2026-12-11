@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QToolTip
 from common import WEEKDAY_KO, fmt_time
 from theme import T
 import anim as ANIM
-from vbase import BaseView, accent_grad, draw_centered, draw_chevron, draw_pill, draw_text, font, text_w, with_alpha
+from vbase import BaseView, accent_grad, draw_centered, draw_chevron, draw_pill, draw_text, text_w, with_alpha
 
 DOW_SUN_FIRST = ["일", "월", "화", "수", "목", "금", "토"]
 
@@ -564,7 +564,6 @@ class EventsView(BaseView):
             head_h = 16 if h < 100 else 20
             row_h = 21.0 if h < 100 else 23.0
             draw_text(p, QRectF(0, 0, w * 0.6, head_h), f"{today.month}월 일정", 13, T.text_hi, True)
-            right = ""
             if self.store.error:
                 last = f" · 마지막 {self.store.last_ok:%H:%M}" if self.store.last_ok else ""
                 draw_text(p, QRectF(w * 0.4, 0, w * 0.6, head_h), "연결 실패" + last, 10, T.sun, align=Qt.AlignRight | Qt.AlignVCenter)
