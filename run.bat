@@ -22,5 +22,5 @@ if errorlevel 1 (
 )
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check hidapi -q
 if errorlevel 1 echo (로지텍 배터리용 hidapi 설치 실패 - 해당 기능만 꺼집니다. 위젯은 계속 실행합니다)
-start "" ".venv\Scripts\pythonw.exe" main.py
+start "" ".venv\Scripts\pythonw.exe" main.py %*
 exit

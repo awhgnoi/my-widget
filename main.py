@@ -23,9 +23,13 @@ from common import BASE, load_json  # noqa: E402
 
 
 def main():
-    log = errlog.setup(BASE / "widget.log")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    from single import start_single
+    single = start_single()                                   # 이미 떠 있으면 거기에 알리고(설정창이 열려요) 나는 끝내요
+    if single is None:
+        sys.exit(0)
+    log = errlog.setup(BASE / "widget.log")
     try:
         from appconfig import load_config
         from controller import Controller
@@ -34,6 +38,11 @@ def main():
         import anim
         anim.setup(cfg.get("anim_fps", 120))
         ctl = Controller(cfg, holidays)
+
+        def _again():                                         # 위젯을 한 번 더 켜면 설정창이 열려요 (눈에 안 보여서 켜졌는지 알기 어려우니까)
+            print("위젯이 이미 켜져 있어서 설정창을 열었어요")
+            ctl.open_settings()
+        single.again.connect(_again)
     except Exception as exc:                                  # noqa: BLE001
         log.error("시작 실패\n" + traceback.format_exc())
         QMessageBox.critical(
@@ -43,7 +52,9 @@ def main():
         sys.exit(1)
     if "--show" in sys.argv:
         ctl.pinned = "full"
-    sys.exit(app.exec())
+    code = app.exec()
+    single.close()
+    sys.exit(code)
 
 
 if __name__ == "__main__":
