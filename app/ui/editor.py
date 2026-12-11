@@ -76,7 +76,7 @@ class EditOverlay(QWidget):
         sg = self.geo.screen.geometry()
         gw0 = LS.COLS * (self.geo.cw + self.geo.g) - self.geo.g
         room = sg.width() - gw0 - 80                                       # 박스 격자를 가리지 않는 쪽의 가로 여유
-        width = max(360, min(1100, room))
+        width = max(360, min(room, sg.width() // 3))
         bx = 24 if getattr(self.geo, "side", "right") != "left" else max(24, self.geo.x0 + gw0 + 40)
         by = 40
         gal.setGeometry(bx, by, width, max(260, self.height() - by - 28))
@@ -322,6 +322,7 @@ class EditOverlay(QWidget):
             gw = LS.COLS * (self.geo.cw + self.geo.g)
             gh = LS.ROWS * (self.geo.rh + self.geo.g)
             inside = QRect(gx0, gy0, gw, gh).contains(r.center())
+            self.gal.set_danger(self.over_gallery(pos))
             d["preview"] = None
             if inside:
                 c, rr = self.cell_at(r.x(), r.y())
@@ -341,11 +342,22 @@ class EditOverlay(QWidget):
                     self.pages[self.cur] = res
         self.update()
 
+    def over_gallery(self, pos):
+        return self.gal.isVisible() and self.gal.geometry().contains(pos)
+
     def mouseReleaseEvent(self, e):
         d, self.drag = self.drag, None
+        self.gal.set_danger(False)
         if not d:
             return
         wid = d["id"]
+        if d["what"] == "move" and self.over_gallery(e.position().toPoint()):
+            self.pages[self.cur].pop(wid, None)            # 위젯 모음 위에 놓으면 지워요
+            self.tmp.pop((self.cur, wid), None)
+            self.say("")
+            self.build_bar()
+            self.update()
+            return
         if d["what"] == "move":
             if d["preview"]:
                 res = LS.resolve(self.pages[self.cur], self.tmp_ids() - {wid}, wid, d["preview"])

@@ -1,5 +1,5 @@
-"""위치 설정 화면 왼쪽의 위젯 모음: 페이지 전환 + 위젯마다 만들 수 있는 크기별 모양.
-모양을 끌어서 격자에 놓으면 그 크기로 들어가고, 한 번 누르면 빈자리에 들어가요."""
+"""위치 설정 화면 왼쪽의 위젯 모음: 페이지 전환 + 위젯마다 만들 수 있는 크기별 모양 (너비는 화면의 1/3, 넘치면 다음 줄).
+격자의 위젯을 이 위로 끌어다 놓으면 지워져요. 모양을 끌어서 격자에 놓으면 그 크기로 들어가고, 한 번 누르면 빈자리에 들어가요."""
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QPixmap, QRegion
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
@@ -16,6 +16,7 @@ STYLE = ("QFrame#gal{background:rgba(20,21,26,242);border:1px solid rgba(255,255
          "QPushButton#cur{background:#0a84ff;color:white;font-weight:bold;}"
          "QPushButton#cancel{background:transparent;color:rgba(255,255,255,150);}"
          "QPushButton#cancel:hover{color:white;background:rgba(255,255,255,24);}"
+         "QFrame#gal[danger=\"true\"]{background:rgba(42,18,22,246);border:2px solid rgba(255,90,95,210);}"
          "QFrame#sep{background:rgba(255,255,255,22);max-height:1px;min-height:1px;}"
          "QScrollArea{background:transparent;border:none;}QWidget#inner{background:transparent;}"
          "QScrollBar:vertical{background:transparent;width:8px;}QScrollBar::handle:vertical{background:rgba(255,255,255,60);border-radius:4px;min-height:30px;}"
@@ -131,6 +132,13 @@ class GalleryPanel(QFrame):
         self.head.addWidget(c)
         self.setStyleSheet(STYLE)
 
+    def set_danger(self, on):
+        """위젯을 끌어다 이 위에 놓으면 지워진다는 표시 (빨간 테두리)."""
+        if bool(self.property("danger")) != on:
+            self.setProperty("danger", on)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
     def say(self, text):
         self.msg.setText(text)
         self.msg.setVisible(bool(text))
@@ -159,14 +167,6 @@ class GalleryPanel(QFrame):
             return
         self.done = True
         avail = max(300, self.width() - 60)
-        k = self.ctl.geo.scale
-        fit = self.shown                                   # 종류별 한 줄에 다 들어가도록 모든 모양을 같은 비율로 줄여요
-        for kind in LS.IDS:
-            sizes = LS.preset_sizes(kind)
-            full = sum((w * LS.CELL_W + (w - 1) * LS.GAP) * k for (w, h) in sizes)
-            if full:
-                fit = min(fit, (avail - 14 * len(sizes)) / full)
-        self.shown = max(0.2, fit)
         for kind in LS.IDS:
             sec = QWidget()
             sl = QVBoxLayout(sec)
