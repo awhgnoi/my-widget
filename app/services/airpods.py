@@ -86,6 +86,7 @@ class Watcher:
     def start(self, min_rssi=-70, cooldown=60.0):
         self.min_rssi, self.cooldown = int(min_rssi), float(cooldown)
         if self._thread and self._thread.is_alive():
+            self._stop.clear()                  # 껐다 바로 켠 경우: 아직 돌고 있는 감시를 이어서 써요
             return
         try:
             import bleak  # noqa: F401
