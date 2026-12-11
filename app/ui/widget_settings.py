@@ -1,10 +1,14 @@
 """위젯(박스)별 상세 설정. 위젯 위에서 오른쪽 클릭 → '이 위젯 설정…' 으로 열어요.
 설정 항목 목록(SCHEMA)만 고치면 창이 자동으로 만들어져요."""
+import re
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QDoubleSpinBox,
                                QVBoxLayout, QWidget)
 
 import ui_style as UI
+from chime import PLACES
+from zorder import BackWhenInactive
 
 # 항목: (키, 이름, 종류, 기본값, 부가정보)
 #  종류: toggle(켜고 끄기) / choice(고르기, 부가정보=[(값, 글자)…]) / int(숫자, {min,max}) / text(글) / lines(여러 줄 목록) / color(색)
@@ -16,6 +20,17 @@ SCHEMA = {
         ("hour24", "24시간제", "toggle", False, {"top": "clock_24h"}),
         ("seconds", "초 표시", "toggle", True, {}),
         ("show_next", "다음 일정·휴일 표시", "toggle", True, {}),
+        ("_h_chime", "정시 알림", "head", None, {}),
+        ("chime_on", "정각마다 알림", "toggle", True, {"top": "chime.on"}),
+        ("chime_times_on", "정해 둔 시각에도 알림", "toggle", True, {"top": "chime.times_on"}),
+        ("chime_times", "알림 시각 (한 줄에 하나, 예 12:30)", "lines", [], {"top": "chime.times"}),
+        ("chime_place", "알림 나타나는 위치", "choice", "top_center", {"top": "chime.place", "choices": "places"}),
+        ("chime_size", "알림 크기 (%)", "int", 100, {"top": "chime.size_pct", "min": 50, "max": 250}),
+        ("chime_hold", "알림 머무는 시간 (초)", "float", 5.0, {"top": "chime.hold_sec", "min": 0.5, "max": 60.0, "step": 0.5}),
+        ("chime_bg", "알림 배경 색", "color", "", {"top": "chime.bg_color", "default": "#ffffff"}),
+        ("chime_fg", "알림 글자 색", "color", "", {"top": "chime.text_color", "default": "#000000"}),
+        ("chime_op", "알림 배경 투명도 (%)", "int", 94, {"top": "chime.bg_opacity", "min": 10, "max": 100}),
+        ("chime_exit", "알림 사라지는 방식", "choice", "fade", {"top": "chime.exit", "choices": "list", "list": [("fade", "서서히 사라지기"), ("slide", "밀려 나가기")]}),
     ]),
     "weather": ("날씨", [
         ("step_hours", "시간대별 간격", "choice", 2, [(2, "2시간"), (3, "3시간"), (4, "4시간")]),
@@ -58,6 +73,11 @@ SCHEMA = {
         ("low_threshold", "배터리 부족 기준 (%)", "int", 20, {"min": 1, "max": 90}),
         ("refresh_min", "새로 읽는 간격 (분)", "int", 5, {"top": "bluetooth.refresh_min", "min": 1, "max": 120}),
         ("logi", "로지텍 수신기 기기 직접 읽기", "toggle", True, {"top": "bluetooth.logi"}),
+        ("_h_ap", "에어팟 팝업", "head", None, {}),
+        ("ap_on", "에어팟 팝업 사용", "toggle", True, {"top": "airpods.on"}),
+        ("ap_place", "에어팟 팝업 위치", "choice", "top_center", {"top": "airpods.place", "choices": "places"}),
+        ("ap_hold", "에어팟 팝업 머무는 시간 (초)", "float", 6.0, {"top": "airpods.hold_sec", "min": 1.0, "max": 60.0, "step": 0.5}),
+        ("ap_rssi", "에어팟 인식 거리", "choice", -70, {"top": "airpods.min_rssi", "choices": "list", "list": [(-55, "아주 가까이"), (-70, "가까이 (기본)"), (-85, "조금 멀어도")]}),
     ]),
     "apps": ("프로그램 버튼", [
         ("count", "보일 개수 (0 = 전부)", "int", 0, {"min": 0, "max": 40}),
@@ -69,12 +89,24 @@ SCHEMA = {
 
 # 창 위쪽에 보여 줄 안내 글
 NOTES = {
+    "clock": "정시 알림 항목은 설정 > 일반 의 같은 이름 항목과 같은 값이에요. 크기·위치는 위치 설정 화면에서 바꿔요.",
+    "bt": "에어팟 팝업의 색·사라지는 방식은 시계 설정의 정시 알림 값을 같이 써요.",
     "music": "크기·위치는 위치 설정 화면에서, 앱 경로는 설정 > 연결·앱 에서 바꿔요.",
     "weather": "장소 추가·삭제·순서는 설정 > 날씨 장소 에서 바꿔요.",
     "calendar": "캘린더별 색과 추가·삭제는 설정 > 캘린더 에서 바꿔요.",
     "events": "캘린더별 색은 설정 > 캘린더 에서 바꿔요.",
     "apps": "프로그램 목록(추가·삭제·순서)은 설정 > 연결·앱 에서 바꿔요.",
 }
+
+
+def clean_times(lines):
+    """'시:분' 형식(예: 9:05, 12:30)만 'HH:MM' 으로 고쳐 남기고, 중복은 빼요."""
+    out = set()
+    for x in lines or []:
+        m = re.fullmatch(r"\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*", str(x))
+        if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+            out.add(f"{int(m.group(1)):02d}:{int(m.group(2)):02d}")
+    return sorted(out)
 
 
 def get_path(cfg, path, default=None):
@@ -99,7 +131,7 @@ def _extra(item):
 
 
 def defaults(kind):
-    return {it[0]: it[3] for it in SCHEMA.get(kind, ("", []))[1]}
+    return {it[0]: it[3] for it in SCHEMA.get(kind, ("", []))[1] if it[2] != "head"}
 
 
 def effective(cfg, kind):
@@ -107,6 +139,8 @@ def effective(cfg, kind):
     out = defaults(kind)
     out.update((cfg.get("widgets") or {}).get(kind, {}))
     for it in SCHEMA.get(kind, ("", []))[1]:
+        if it[2] == "head":
+            continue
         ex = it[4] if len(it) > 4 and isinstance(it[4], dict) else {}
         if ex.get("top"):
             v = get_path(cfg, ex["top"])
@@ -115,14 +149,14 @@ def effective(cfg, kind):
     return out
 
 
-class WidgetSettingsDialog(QDialog):
+class WidgetSettingsDialog(BackWhenInactive, QDialog):
     def __init__(self, ctl, kind):
         super().__init__()
+        self._zorder_init()
         self.ctl, self.kind = ctl, kind
         name, items = SCHEMA[kind]
         self.items = items
         self.setWindowTitle(f"{name} 설정")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         UI.apply(self)
         lay = QVBoxLayout(self)
         lay.addWidget(UI.title(f"{name} 설정"))
@@ -133,8 +167,15 @@ class WidgetSettingsDialog(QDialog):
         for it in items:
             key, label, typ, default = it[:4]
             extra = it[4] if len(it) > 4 else {}
+            if typ == "head":
+                self.form.addRow(UI.title(label))
+                continue
             if typ == "choice":
                 w = QComboBox()
+                if isinstance(extra, dict) and extra.get("choices") == "places":
+                    extra = list(PLACES)
+                elif isinstance(extra, dict) and extra.get("choices") == "list":
+                    extra = list(extra["list"])
                 for val, text in extra:
                     w.addItem(text, val)
                 i = w.findData(cur[key])
@@ -149,6 +190,13 @@ class WidgetSettingsDialog(QDialog):
                 w.setRange(extra.get("min", 0), extra.get("max", 999))
                 w.setValue(int(cur[key]))
                 hint_text = extra.get("hint")
+            elif typ == "float":
+                w = QDoubleSpinBox()
+                w.setDecimals(1)
+                w.setRange(extra.get("min", 0.0), extra.get("max", 999.0))
+                w.setSingleStep(extra.get("step", 0.5))
+                w.setValue(float(cur[key]))
+                hint_text = extra.get("hint")
             elif typ == "text":
                 w = QLineEdit(str(cur[key]))
                 hint_text = extra.get("hint")
@@ -159,7 +207,7 @@ class WidgetSettingsDialog(QDialog):
             else:                                         # color
                 w = UI.ColorButton(cur[key] or "", extra.get("default", "#0a84ff"))
                 hint_text = None
-            real = extra if isinstance(extra, dict) else {}
+            real = it[4] if len(it) > 4 and isinstance(it[4], dict) else {}
             UI.row(self.form, label, w, hint_text)
             self.fields[key] = (w, typ, real.get("top"))
         host = QWidget()
@@ -185,7 +233,7 @@ class WidgetSettingsDialog(QDialog):
             return w.currentData()
         if typ == "toggle":
             return w.isChecked()
-        if typ == "int":
+        if typ in ("int", "float"):
             return w.value()
         if typ == "text":
             return w.text().strip()
@@ -196,6 +244,8 @@ class WidgetSettingsDialog(QDialog):
     def reset_defaults(self):
         for it in self.items:
             key, typ, d = it[0], it[2], it[3]
+            if typ == "head":
+                continue
             w = self.fields[key][0]
             if typ == "choice":
                 w.setCurrentIndex(max(w.findData(d), 0))
@@ -203,6 +253,8 @@ class WidgetSettingsDialog(QDialog):
                 w.setChecked(bool(d))
             elif typ == "int":
                 w.setValue(int(d))
+            elif typ == "float":
+                w.setValue(float(d))
             elif typ == "text":
                 w.setText(str(d))
             elif typ == "lines":
@@ -215,8 +267,12 @@ class WidgetSettingsDialog(QDialog):
         own = {}
         for it in self.items:
             key = it[0]
+            if it[2] == "head":
+                continue
             val = self.value_of(key)
             top = self.fields[key][2]
+            if top == "chime.times":
+                val = clean_times(val)
             if top:
                 set_path(cfg, top, val)
             else:

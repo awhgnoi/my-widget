@@ -95,7 +95,7 @@ class AirPodsPopup(ChimePopup):
     def _icon(self, p, kind, cx, cy, k, main, led):
         pm = self._image(kind)
         if pm is not None:                                               # 실제 사진: 가로 56, 세로 52 칸 안에 비율 유지
-            bw, bh = 56 * k, 52 * k
+            bw, bh = 64 * k, 56 * k
             sc = min(bw / pm.width(), bh / pm.height())
             w, h = pm.width() * sc, pm.height() * sc
             p.setRenderHint(p.RenderHint.SmoothPixmapTransform, True)

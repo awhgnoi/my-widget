@@ -19,6 +19,7 @@ from settings_apps import AppsTab
 from settings_cals import CalendarsTab
 from settings_places import PlacesTab
 from settings_status import BackupTab, StatusTab
+from zorder import BackWhenInactive
 
 
 # ───────────── 윈도우 시작 시 자동 실행 ─────────────
@@ -68,9 +69,10 @@ def hline():
     return ln
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(BackWhenInactive, QDialog):
     def __init__(self, ctl):
         super().__init__()
+        self._zorder_init()
         self.ctl = ctl
         cfg = copy.deepcopy(ctl.cfg)
         self.profiles = cfg["profiles"]
@@ -78,7 +80,6 @@ class SettingsDialog(QDialog):
         self.cur_key = None
         self.dplace_id = None
         self.setWindowTitle("위젯 설정")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         UI.apply(self)
         self.resize(800, 680)
         self.places_tab = PlacesTab(cfg)
