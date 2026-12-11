@@ -31,12 +31,13 @@ class ChimePopup(QWidget):
         self.hold = QTimer(self, singleShot=True)
         self.hold.timeout.connect(self.leave)
 
-    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False, place="top_center"):
-        """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율, place: 위치(PLACES). 위쪽이면 위에서 내려오고 아래쪽이면 아래에서 올라와요. 이미 떠 있으면 새로 시작해요."""
+    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False, place="top_center", size_pct=100):
+        """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율, place: 위치(PLACES), size_pct: 크기(%). 위쪽이면 위에서 내려오고 아래쪽이면 아래에서 올라와요. 이미 떠 있으면 새로 시작해요."""
         self.slide.stop()
         self.hold.stop()
         self.bar.stop()
-        self.now, self.h24, self.k = now, bool(hour24), max(0.5, float(scale))
+        self.now, self.h24 = now, bool(hour24)
+        self.k = max(0.4, float(scale) * max(30, min(300, int(size_pct))) / 100.0)      # 위젯 배율 × 알림 크기(%)
         self.state = "up"
         w, h = round(300 * self.k) + PAD * 2, round(102 * self.k) + PAD * 2
         self.resize(w, h)
