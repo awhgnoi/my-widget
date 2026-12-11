@@ -327,7 +327,7 @@ class ClockView(BaseView):
         pitch = min(36.0, (h - 24) / nfit)                 # 남는 높이는 줄 사이에 고르게 나눠요
         rows = self.agenda(nfit)
         if not rows:
-            draw_text(p, QRectF(x, 28, w - x, 22), "표시할 일정이 없어요", 12, T.text3)
+            draw_text(p, QRectF(x, 28, w - x, 22), "일정 없음", 12, T.text3)
             return
         for i, (title, badge, color) in enumerate(rows):
             y = 24 + i * pitch
@@ -488,7 +488,7 @@ class CalendarView(BaseView):
         head = title or ("다가오는 일정" if self.sel is None else f"{start.month}월 {start.day}일 이후")
         draw_text(p, QRectF(rect.x(), rect.y(), rect.width(), 16), head, 12, T.text_hi, True)
         if not items:
-            draw_text(p, QRectF(rect.x(), rect.y() + 20, rect.width(), 20), "예정된 일정이 없어요", 12, T.text3)
+            draw_text(p, QRectF(rect.x(), rect.y() + 20, rect.width(), 20), "일정 없음", 12, T.text3)
             return
         avail = rect.height() - 22
         n = max(1, int(avail // 22))
@@ -496,12 +496,11 @@ class CalendarView(BaseView):
 
     def _tile(self, p, w, h):
         today = date.today()
-        n = len(self.store.events_on(today))
         draw_text(p, QRectF(0, 0, 54, h), str(today.day), 38, T.text, True, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
         x = text_w(str(today.day), 38, True) + 6
         draw_text(p, QRectF(x, h / 2 - 22, w - x, 20), WEEKDAY_KO[today.weekday()] + "요일", 13, QColor(self.day_color(today)) if today.weekday() >= 5 else T.text_hi, True,
                   Qt.AlignLeft | Qt.AlignBottom)
-        draw_text(p, QRectF(x, h / 2 + 1, w - x, 16), f"{today.month}월 · 일정 {n}", 10, T.text2)
+        draw_text(p, QRectF(x, h / 2 + 1, w - x, 16), f"{today.month}월", 10, T.text2)
 
     def _strip(self, p, w, h):
         today = date.today()
@@ -577,10 +576,8 @@ class EventsView(BaseView):
                 draw_text(p, QRectF(0, head_h + 4, w, 40), "연결된 캘린더가 없어요 (설정 > 캘린더)", 12, T.text2)
                 return
             items = self.store.items_from(start, self.holidays, until, include_holidays=not self.opt("hide_holidays", False))
-            if not self.store.error:
-                draw_text(p, QRectF(w * 0.4, 0, w * 0.6, head_h), f"{len(items)}건" if items else "", 10, T.text3, align=Qt.AlignRight | Qt.AlignVCenter)
             if not items:
-                draw_text(p, QRectF(0, head_h + 4, w, 22), "예정된 일정이 없어요" if self.store.loaded or not self.store.has_calendars() else "일정을 불러오는 중…", 12, T.text3)
+                draw_text(p, QRectF(0, head_h + 4, w, 22), "일정 없음" if self.store.loaded or not self.store.has_calendars() else "일정을 불러오는 중…", 12, T.text3)
                 return
             rows = QRectF(0, head_h + 3, w, h - head_h - 3)
             cnt = int(self.opt("count", 0) or 0)

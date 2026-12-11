@@ -77,9 +77,7 @@ class BluetoothView(BaseView):
                 return
             reserve = 0                                              # 2*2 이상: 줄마다 아이콘·이름·막대·퍼센트
             draw_text(p, QRectF(0, 0, w * 0.6, 18), "배터리", 12, T.text_hi, True)
-            sr = QRectF(w - 80, 0, 80, 18)
-            draw_text(p, sr, "설정 ›", 11, T.accent_text, False, Qt.AlignRight | Qt.AlignVCenter)
-            self.add_hit(sr, "setup")
+            self.add_hit(QRectF(0, 0, w, 18), "setup")
             if not items:
                 self._empty(p, QRectF(0, 22, w, 26))
             avail = h - 22 - reserve
@@ -92,8 +90,6 @@ class BluetoothView(BaseView):
                 two = rh >= 36 and lv is None
                 draw_text(p, QRectF(30, y + (2 if two else 0), w - 30 - 96, rh / 2 + 2 if two else rh), name, 13, T.text, True,
                           Qt.AlignLeft | (Qt.AlignBottom if two else Qt.AlignVCenter))
-                if two:
-                    draw_text(p, QRectF(30, y + rh / 2 + 3, w - 30 - 96, 14), "배터리 정보 없음", 10, T.text3)
                 bx = w - 92
                 p.setPen(Qt.NoPen)
                 p.setBrush(T.track2)

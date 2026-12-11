@@ -33,6 +33,7 @@ class MusicView(BaseView):
         self.phase, self.amp = 0.0, 0.0
         self.vol, self.vol_found = -1, True
         self.on_volume = None
+        self.on_launch = None                           # 재생 중인 곡이 없을 때 재생을 누르면 유튜브 뮤직을 열고 재생까지 이어 줘요
         self.drag = None
         self.animating = False
         self.timer = QTimer(self)
@@ -105,6 +106,8 @@ class MusicView(BaseView):
         name = self.hit_at(self.lpos(e))
         if name in ("prev", "next"):
             media.send_media_key(media.VK_MEDIA_PREV if name == "prev" else media.VK_MEDIA_NEXT)
+        elif name == "play" and self.on_launch and not self.info.get("title") and not self.info.get("error"):
+            self.on_launch()                                      # 재생 정보가 아직 없음 = 열려 있는 음악 앱이 없음 → 앱을 열고 자동 재생
         elif name == "play":
             media.send_media_key(media.VK_MEDIA_PLAY_PAUSE)
             self.info["playing"] = not self.info.get("playing", False)
@@ -500,16 +503,11 @@ class VolumeView(BaseView):
                 draw_ring(p, 27, h / 2, 21, pct / 100.0, QColor(T.accent), 5, dim=self.muted)
                 draw_text(p, QRectF(6, h / 2 - 11, 42, 22), "–" if self.pct < 0 else str(pct), 14, T.text, True, Qt.AlignCenter, elide=False)
                 self.add_hit(QRectF(0, 0, 56, h), "mute")
-                draw_text(p, QRectF(58, h / 2 - 16, w - 58, 16), "볼륨", 11, T.text2, False, Qt.AlignLeft | Qt.AlignBottom)
-                draw_text(p, QRectF(58, h / 2 + 1, w - 58, 16), "음소거" if self.muted else "%", 10, T.sun if self.muted else T.text3)
+                if self.muted:
+                    draw_text(p, QRectF(58, h / 2 - 8, w - 58, 16), "음소거", 11, T.sun)
                 return
             if h < 100 or not self.inline():
                 self._master_row(p, w, 18)
-                caption_alpha = 1.0 - self.exp
-                if caption_alpha > 0.02:
-                    p.setOpacity(caption_alpha)
-                    draw_text(p, QRectF(0, 33, w * 0.6, 18), "시스템 볼륨", 10, T.text3)
-                    p.setOpacity(1.0)
                 label = "믹서"
                 tw = text_w(label, 10.5)
                 rx = w - tw - 18
