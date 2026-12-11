@@ -13,9 +13,9 @@ from paths import ROOT as BASE
 LAYOUT_FILE = BASE / "layout.json"
 COLS, ROWS, MAXP = 4, 11, 5
 CELL_W, CELL_H, GAP = 130, 80, 10          # FHD 기준 (화면 배율을 곱해서 써요)
-IDS = ["clock", "weather", "calendar", "events", "music", "volume", "bt", "apps"]
+IDS = ["clock", "weather", "calendar", "events", "music", "volume", "bt", "todo", "apps"]
 NAMES = {"clock": "시계", "weather": "날씨", "calendar": "달력", "events": "이달 일정",
-         "music": "유튜브 뮤직", "volume": "볼륨", "bt": "배터리", "apps": "프로그램 버튼"}
+         "music": "유튜브 뮤직", "volume": "볼륨", "bt": "배터리", "todo": "할 일", "apps": "프로그램 버튼"}
 FIXED = set()                                # 크기가 고정인 박스 (없음: 시계도 크기를 바꿀 수 있어요)
 MIN_W, MIN_H = 2, 2                         # 가장 작은 크기 (2*2부터)
 MIN_SIZE = {"bt": (2, 1)}                   # 배터리만 한 줄(원형 게이지)까지 줄일 수 있어요
@@ -64,9 +64,10 @@ PRESETS = {"clock": [(2, 2), (4, 2)],
            "music": [(2, 4), (4, 3)],
            "volume": [(2, 2), (2, 3)],
            "bt": [(2, 1), (3, 1), (2, 2), (2, 3)],
+           "todo": [(2, 2), (2, 3), (4, 3)],
            "apps": [(2, 2), (4, 2)]}
 DEFAULT_SIZE = {"clock": (2, 2), "weather": (2, 3), "calendar": (2, 3), "events": (2, 2),
-                "music": (4, 3), "volume": (2, 2), "bt": (2, 2), "apps": (4, 2)}
+                "music": (4, 3), "volume": (2, 2), "bt": (2, 2), "todo": (2, 3), "apps": (4, 2)}
 
 
 def _r(c, r, w, h):
@@ -78,7 +79,7 @@ def default_layouts():
         "full": [
             {"calendar": _r(0, 0, 2, 3), "events": _r(0, 3, 2, 2), "clock": _r(2, 0, 2, 2), "weather": _r(2, 2, 2, 3),
              "apps": _r(0, 5, 4, 2), "bt": _r(0, 7, 2, 2), "volume": _r(2, 7, 2, 2)},
-            {"music": _r(0, 0, 4, 3), "bt": _r(0, 3, 2, 2), "volume": _r(2, 3, 2, 2)},
+            {"music": _r(0, 0, 4, 3), "bt": _r(0, 3, 2, 2), "volume": _r(2, 3, 2, 2), "todo": _r(0, 5, 2, 3)},
         ],
         "simple": [
             {"calendar": _r(0, 0, 2, 3), "events": _r(0, 3, 2, 2), "clock": _r(2, 0, 2, 2), "weather": _r(2, 2, 2, 3)},

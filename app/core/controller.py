@@ -27,8 +27,10 @@ from editor import EditOverlay
 from geometry import compute_geo
 from setwindow import SET_LABEL, SetWindow
 from theme import T
-from views import (AppsView, BluetoothView, CalendarView, Card, ClockView, EventsView, MusicView, VolumeView,
+from views import (AppsView, BluetoothView, CalendarView, Card, ClockView, EventsView, MusicView, TodoView, VolumeView,
                    WeatherView)
+import todo_store
+from todo_popup import TodoPopup
 
 
 class AppVolPoller(QObject):
@@ -100,6 +102,8 @@ class Controller(QObject):
         self.bt_devices = None
         self.vol = media.VolumeController()
         self.vstate = (-1, False)
+        self.todo_items = todo_store.load()
+        self.todo_pop = None
         self.vol.state.connect(self.on_volume)
         self.mvol = media.AppVolume()               # 유튜브 뮤직(키워드에 맞는 앱) 전용 볼륨
         self.mvol_state = (-1, 0)
@@ -241,6 +245,10 @@ class Controller(QObject):
             v.on_setup = lambda: open_target("ms-settings:bluetooth")
             if self.bt_devices is not None:
                 v.set_devices(self.bt_devices, self.bt.logi_status)
+        elif wid == "todo":
+            v = TodoView(self.todo_items)
+            v.on_open = lambda name, vv=v: self.open_todo(vv, name == "add")
+            v.on_toggle = self.todo_toggle
         else:
             v = AppsView(cfg["apps"])
             v.on_reorder = self.reorder_apps                # 위젯 안에서 끌어서 순서를 바꾸면 설정에도 저장
@@ -250,6 +258,35 @@ class Controller(QObject):
         card = Card(wid, v, cfg["background_opacity"], s)
         card.setParent(parent)
         return card
+
+    def todo_changed(self):
+        """할 일이 바뀌면 저장하고 떠 있는 모든 카드에 반영해요."""
+        todo_store.save(self.todo_items)
+        for v in self.views.get("todo", []):
+            try:
+                v.set_items(self.todo_items)
+            except RuntimeError:
+                pass
+
+    def todo_toggle(self, i):
+        if 0 <= i < len(self.todo_items):
+            self.todo_items[i]["done"] = not self.todo_items[i]["done"]
+            self.todo_changed()
+
+    def open_todo(self, view, add=False):
+        """할 일 카드를 누르면 그 자리에서 커지는 팝업으로 열어요."""
+        if self.todo_pop is not None:
+            return
+        card = view.parent()
+        while card is not None and not isinstance(card, Card):
+            card = card.parent()
+        if card is None:
+            return
+        rect = QRect(card.mapToGlobal(QPoint(0, 0)), card.size())
+        self.todo_pop = TodoPopup(self, rect, self.todo_items, self.todo_changed, add, on_closed=self._todo_closed)
+
+    def _todo_closed(self):
+        self.todo_pop = None
 
     def hook_volume(self, v):
         v.on_set, v.on_mute = self.vol.set_percent, self.vol.toggle_mute
@@ -584,7 +621,7 @@ class Controller(QObject):
         pop = QApplication.activePopupWidget()
         if pop is not None and pop is getattr(self, "_tray_menu", None):
             pop = None                                    # 트레이 메뉴가 떠 있다고 위젯까지 띄우지 않아요
-        return bool(self.settings or self.wdialogs or self.menu_open or pop is not None)   # 프로그램 '+n' 메뉴 같은 팝업도 포함
+        return bool(self.settings or self.wdialogs or self.menu_open or pop is not None or self.todo_pop is not None)   # 프로그램 '+n' 메뉴 같은 팝업도 포함
 
     def suppressed(self, now):
         """작업 중 오작동 방지: 위젯을 띄우면 안 되는 상황인가 (0.25초 동안은 이전 판정을 써요)."""
