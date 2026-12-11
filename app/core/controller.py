@@ -228,6 +228,7 @@ class Controller(QObject):
                 v.set_devices(self.bt_devices, self.bt.logi_status)
         else:
             v = AppsView(cfg["apps"])
+            v.on_reorder = self.reorder_apps                # 위젯 안에서 끌어서 순서를 바꾸면 설정에도 저장
         v.k = s
         v.apply_opts(self.opts(wid))
         self.views[wid].append(v)
@@ -388,14 +389,15 @@ class Controller(QObject):
             self.last_err_note = time.monotonic()
             self.notify("오류가 생겼어요", f"{last}\n자세한 내용은 widget.log 에 있어요 (설정 > 상태 점검).")
 
-    def show_chime(self, now=None, hold=None, anim=None, place=None):
+    def show_chime(self, now=None, hold=None, anim=None, place=None, size=None):
         """정시 알림을 띄워요. hold(머무는 초)·anim(오르내리는 ms)을 주면 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
         ch = self.cfg.get("chime", {})
         try:
             hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
             anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
             place = ch.get("place", "top_center") if place is None else place
-            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place)
+            size = int(ch.get("size_pct", 100)) if size is None else int(size)
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place, size)
         except Exception as exc:                              # noqa: BLE001
             print("정시 알림 표시 실패:", exc)
 
@@ -618,6 +620,8 @@ class Controller(QObject):
         acts = {}
         if kind == "apps":                                           # 프로그램 목록 위젯: 맨 위에서 바로 파일 추가
             acts[m.addAction("프로그램 추가…")] = ("add_app",)
+            names_on = bool(self.opts("apps").get("names", True))
+            acts[m.addAction("이름 숨기기" if names_on else "이름 보이기")] = ("names", not names_on)
             m.addSeparator()
         if kind in WS.SCHEMA:
             acts[m.addAction(f"{LS.NAMES[kind]} 설정")] = ("widget", kind)
@@ -655,6 +659,8 @@ class Controller(QObject):
             self.set_place(k[1])
         elif k[0] == "add_app":
             self.add_app_files()
+        elif k[0] == "names":
+            self.set_widget_opt("apps", "names", k[1])
         elif k[0] == "switch":
             self.switch_set(k[1])
         elif k[0] == "edit":
@@ -669,6 +675,25 @@ class Controller(QObject):
             QApplication.quit()
         elif k[0] == "update":
             self.check_update_now()
+
+    def set_widget_opt(self, kind, key, value):
+        """위젯별 설정 값 하나를 바로 바꿔요 (우클릭 메뉴의 '이름 숨기기' 같은 빠른 설정)."""
+        self.cfg.setdefault("widgets", {}).setdefault(kind, {})[key] = value
+        self.apply_widget_settings()
+
+    def reorder_apps(self, src, dst, origin=None):
+        """프로그램 위젯에서 끌어서 순서를 바꾸면 설정에 저장하고, 다른 프로그램 위젯에도 같은 순서를 반영해요."""
+        apps = list(self.cfg["apps"])
+        if not (0 <= src < len(apps) and 0 <= dst < len(apps)) or src == dst:
+            return
+        apps.insert(dst, apps.pop(src))
+        self.cfg["apps"] = apps
+        self._applied["apps"] = copy.deepcopy(apps)               # 창을 다시 만들 변경이 아니라서 '반영된 설정'도 같이 고쳐 둬요
+        save_config(self.cfg)
+        self.backup_soon()
+        for v in self.views["apps"]:
+            if v is not origin:
+                v.reorder(src, dst, notify=False)
 
     def add_app_files(self):
         """프로그램 목록 위젯에서 우클릭 > 프로그램 추가: 설정의 '시작 메뉴에서 추가'와 같은 창을 맨 앞에 띄워요 (이미 있는 것은 나오지 않음)."""
