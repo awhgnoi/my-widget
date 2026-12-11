@@ -21,6 +21,7 @@ from hover_popup import HoverPopup, SPOTS
 from appconfig import migrate, load_config, save_config
 from common import (DEFAULT_PLACE, BatteryLoader, EventStore, WeatherLoader, make_font, open_app, open_target)
 from chime import ChimePopup
+from todo_alert import TodoAlertPopup
 from airpods_popup import AirPodsPopup, ApBridge
 import airpods
 from editor import EditOverlay
@@ -117,6 +118,7 @@ class Controller(QObject):
         self.geocoded.connect(self.on_geocoded)
         self.geo = compute_geo(cfg)
         self.place_idx = self.default_place()
+        self.todo_alert = TodoAlertPopup()             # 할 일 시간 알림 (시계 알림 자리에 내려와 진동)
         self.chime = ChimePopup()                     # 정시 알림 (오른쪽 아래에서 올라와요)
         self.ap_popup = AirPodsPopup()                # 에어팟 팝업 (뚜껑을 열거나 연결되면 배터리를 보여 줘요)
         self.ap_bridge = ApBridge()
@@ -454,6 +456,12 @@ class Controller(QObject):
                 self.show_chime(now, title="정시 알림")
             elif ch.get("times_on", True) and hhmm in (ch.get("times") or []):
                 self.show_chime(now, title="시간 알림")
+        if key != getattr(self, "_todo_key", None):                              # 분이 바뀔 때마다 한 번: 시간이 된 할 일 알림
+            self._todo_key = key
+            due = todo_store.due(self.todo_items, now)
+            if due:
+                todo_store.save(self.todo_items)                                  # '알림 보냄' 표시를 저장 (다시 켜도 또 울리지 않게)
+                self.show_todo_alert(due, now)
         if errlog.PENDING and time.monotonic() - self.last_err_note > 60:      # 실행 중 생긴 오류는 트레이 알림으로 알려요
             last = errlog.PENDING[-1]
             errlog.PENDING.clear()
@@ -485,6 +493,18 @@ class Controller(QObject):
                                        ch.get("exit", "fade"), int(ch.get("fade_ms", 600)), bool(ap.get("anim", True)), ap.get("spin", "once"))
         except Exception as exc:                              # noqa: BLE001
             print("에어팟 팝업 표시 실패:", exc)
+
+    def show_todo_alert(self, items, now=None):
+        """시간이 된 할 일을 시계 알림 자리에 띄워요 (여러 개면 첫 번째 + '외 n건')."""
+        ch = self.cfg.get("chime", {})
+        try:
+            self.todo_alert.show_todo(now or datetime.now(), items[0]["text"].split("\n")[0], len(items), self.geo.screen, self.geo.scale,
+                                      float(ch.get("hold_sec", 5.0)), int(ch.get("anim_ms", 350)), self.cfg.get("clock_24h", False),
+                                      ch.get("place", "top_center"), int(ch.get("size_pct", 100)),
+                                      bg=ch.get("bg_color", ""), fg=ch.get("text_color", ""), opacity=int(ch.get("bg_opacity", 94)),
+                                      exit_mode=ch.get("exit", "fade"), fade_ms=int(ch.get("fade_ms", 600)))
+        except Exception as exc:                              # noqa: BLE001
+            print("할 일 알림 표시 실패:", exc)
 
     def show_chime(self, now=None, hold=None, anim=None, place=None, size=None, conf=None, title="정시 알림"):
         """알림을 띄워요. hold·anim·place·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
