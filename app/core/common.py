@@ -531,6 +531,18 @@ class BatteryLoader(QObject):
                         hit["battery"], hit["name"] = d["battery"], d["name"]
                     else:
                         devices.append({"name": d["name"], "battery": d["battery"]})
+            try:                                   # 에어팟: 윈도우가 배터리를 안 알려 줘도 블루투스 신호에서 읽은 값을 채워요
+                import airpods
+                r = airpods.WATCHER.latest(600)
+                if r:
+                    pods = [v for v in (r["left"], r["right"]) if v >= 0]
+                    hit = next((x for x in devices if "airpods" in x["name"].lower()), None)
+                    if hit is not None and pods:
+                        hit["battery"] = min(pods)
+                    if r["case"] >= 0 and hit is not None:
+                        devices.append({"name": hit["name"] + " 케이스", "battery": r["case"]})
+            except Exception as exc:               # noqa: BLE001
+                print("에어팟 값 합치기 실패:", exc)
             self.done.emit(devices)
         except Exception as exc:
             print("블루투스 배터리 읽기 실패:", exc)

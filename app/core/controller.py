@@ -20,6 +20,8 @@ import widget_settings as WS
 from appconfig import migrate, load_config, save_config
 from common import (DEFAULT_PLACE, BatteryLoader, EventStore, WeatherLoader, make_font, open_app, open_target)
 from chime import ChimePopup
+from airpods_popup import AirPodsPopup, ApBridge
+import airpods
 from editor import EditOverlay
 from geometry import compute_geo
 from setwindow import SET_LABEL, SetWindow
@@ -64,7 +66,7 @@ class Controller(QObject):
     LIVE_KEYS = frozenset({"auto_update", "update_repo", "update_branch", "update_hours", "backup_keep",
                            "calendar_refresh_min", "weather_refresh_min", "resize_anim_ms", "fade_in_ms", "fade_out_ms",
                            "hide_delay_sec", "trigger_height", "page_on_show", "suppress", "app_paths", "weather_url",
-                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime"})
+                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods"})
 
     def __init__(self, cfg, holidays):
         super().__init__()
@@ -111,6 +113,11 @@ class Controller(QObject):
         self.geo = compute_geo(cfg)
         self.place_idx = self.default_place()
         self.chime = ChimePopup()                     # 정시 알림 (오른쪽 아래에서 올라와요)
+        self.ap_popup = AirPodsPopup()                # 에어팟 팝업 (뚜껑을 열거나 연결되면 배터리를 보여 줘요)
+        self.ap_bridge = ApBridge()
+        self.ap_bridge.seen.connect(self.show_airpods)
+        airpods.WATCHER.on_event = self.ap_bridge.seen.emit
+        self.sync_airpods()
         _n = datetime.now()
         self._chime_key = (_n.day, _n.hour, _n.minute)        # 마지막으로 알림 여부를 살핀 '분'
         self.build_windows()
@@ -394,6 +401,32 @@ class Controller(QObject):
             errlog.PENDING.clear()
             self.last_err_note = time.monotonic()
             self.notify("오류가 생겼어요", f"{last}\n자세한 내용은 widget.log 에 있어요 (설정 > 상태 점검).")
+
+    def sync_airpods(self):
+        """설정에 맞게 에어팟 신호 듣기를 켜거나 꺼요."""
+        ap = self.cfg.get("airpods", {})
+        if ap.get("on", True):
+            airpods.WATCHER.start(int(ap.get("min_rssi", -70)), float(ap.get("cooldown_sec", 60)))
+            airpods.WATCHER.min_rssi, airpods.WATCHER.cooldown = int(ap.get("min_rssi", -70)), float(ap.get("cooldown_sec", 60))
+        else:
+            airpods.WATCHER.stop()
+
+    def airpods_name(self):
+        """윈도우에 등록된 에어팟 이름 (예: '종화의 AirPods Pro'). 못 찾으면 'AirPods'."""
+        names = [d["name"] for d in (self.bt_devices or []) if "airpods" in d["name"].lower()]
+        return min(names, key=len) if names else "AirPods"
+
+    def show_airpods(self, reading, conf=None):
+        """에어팟 팝업을 띄워요. conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
+        ap = {**self.cfg.get("airpods", {}), **(conf or {})}
+        ch = self.cfg.get("chime", {})                                   # 색·투명도·사라지는 방식은 시간 알림과 같게 써요
+        try:
+            self.ap_popup.show_reading(reading, self.airpods_name(), self.geo.screen, self.geo.scale, float(ap.get("hold_sec", 6.0)),
+                                       int(ch.get("anim_ms", 350)), ap.get("place", "top_center"), int(ch.get("size_pct", 100)),
+                                       ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
+                                       ch.get("exit", "fade"), int(ch.get("fade_ms", 600)))
+        except Exception as exc:                              # noqa: BLE001
+            print("에어팟 팝업 표시 실패:", exc)
 
     def show_chime(self, now=None, hold=None, anim=None, place=None, size=None, conf=None, title="정시 알림"):
         """알림을 띄워요. hold·anim·place·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
@@ -883,6 +916,7 @@ class Controller(QObject):
             t.setInterval(int(cfg[key]) * 60000)
         self.b_timer.setInterval(int(cfg["bluetooth"]["refresh_min"]) * 60000)
         self.bt.use_logi = cfg["bluetooth"].get("logi", True)
+        self.sync_airpods()
         import anim
         anim.setup(cfg.get("anim_fps", 120))
         if getattr(self, "updater", None):
