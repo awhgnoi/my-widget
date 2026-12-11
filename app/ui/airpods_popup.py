@@ -2,10 +2,13 @@
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainterPath, QPen
+import os
+
+from PySide6.QtGui import QColor, QPainterPath, QPen, QPixmap
 
 from chime import ChimePopup
 from common import make_font
+from paths import ROOT
 
 GREEN = QColor("#30d158")
 
@@ -69,7 +72,35 @@ class AirPodsPopup(ChimePopup):
             p.setBrush(GREEN)
             p.drawPath(bolt)
 
+    IMG_DIR = os.path.join(str(ROOT), "images", "airpods")
+    _pix = {}
+
+    @classmethod
+    def _image(cls, kind):
+        """images/airpods/ 폴더의 실제 사진(left.png, right.png, case.png)을 읽어요. 없으면 None."""
+        name = {"bud_l": "left", "bud_r": "right", "case": "case"}[kind]
+        path = os.path.join(cls.IMG_DIR, name + ".png")
+        try:
+            stamp = os.path.getmtime(path)
+        except OSError:
+            cls._pix.pop(kind, None)
+            return None
+        got = cls._pix.get(kind)
+        if got is None or got[0] != stamp:
+            pm = QPixmap(path)
+            got = (stamp, None if pm.isNull() else pm)
+            cls._pix[kind] = got
+        return got[1]
+
     def _icon(self, p, kind, cx, cy, k, main, led):
+        pm = self._image(kind)
+        if pm is not None:                                               # 실제 사진: 가로 56, 세로 52 칸 안에 비율 유지
+            bw, bh = 56 * k, 52 * k
+            sc = min(bw / pm.width(), bh / pm.height())
+            w, h = pm.width() * sc, pm.height() * sc
+            p.setRenderHint(p.RenderHint.SmoothPixmapTransform, True)
+            p.drawPixmap(QRectF(cx - w / 2, cy - h / 2, w, h), pm, QRectF(pm.rect()))
+            return
         body = QColor(main)
         body.setAlpha(235)
         edge = QColor(main)
