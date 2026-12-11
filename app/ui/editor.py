@@ -11,7 +11,6 @@ import anim as ANIM
 import layout_store as LS
 from common import make_font
 from geometry import cell_rect
-from theme import T
 
 
 class EditOverlay(QWidget):

@@ -1,0 +1,125 @@
+"""정시 알림 팝업: 화면 오른쪽 아래에서 올라와 정해 둔 시간 동안 머문 뒤 아래로 내려가요."""
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+from common import fmt_time, make_font
+from theme import T
+
+DAYS = "월화수목금토일"
+PAD = 14                                    # 그림자가 들어갈 바깥 여백(px)
+
+
+class ChimePopup(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.now, self.h24, self.k = None, False, 1.0
+        self.left = 1.0                                         # 남은 시간 비율 (아래 가는 막대)
+        self.state = "idle"                                     # idle / up / hold / down
+        self.slide = QPropertyAnimation(self, b"pos", self)
+        self.slide.finished.connect(self._slid)
+        self.bar = QVariantAnimation(self)
+        self.bar.setStartValue(1.0)
+        self.bar.setEndValue(0.0)
+        self.bar.valueChanged.connect(self._bar)
+        self.hold = QTimer(self, singleShot=True)
+        self.hold.timeout.connect(self.leave)
+
+    def show_at(self, now, screen, scale, hold_sec=5.0, anim_ms=350, hour24=False):
+        """screen: 알림을 띄울 화면(QScreen), scale: 위젯 배율. 이미 떠 있으면 새로 시작해요."""
+        self.slide.stop()
+        self.hold.stop()
+        self.bar.stop()
+        self.now, self.h24, self.k = now, bool(hour24), max(0.5, float(scale))
+        self.state = "up"
+        w, h = round(300 * self.k) + PAD * 2, round(102 * self.k) + PAD * 2
+        self.resize(w, h)
+        sg, ag = screen.geometry(), screen.availableGeometry()
+        margin = round(14 * self.k)
+        x = ag.right() + 1 - w + PAD - margin                   # 안쪽 상자가 작업 영역 오른쪽 아래에서 margin 만큼 떨어지게
+        y = ag.bottom() + 1 - h + PAD - margin
+        self.rest = QPoint(x, y)
+        self.below = QPoint(x, sg.bottom() + 1)                 # 화면 맨 아래 바깥 (여기서 올라와요)
+        self.hold_ms = max(500, int(float(hold_sec) * 1000))
+        self.anim_ms = max(0, int(anim_ms))
+        self.left = 1.0
+        self.move(self.below)
+        self.show()
+        self.raise_()
+        self.slide.setDuration(self.anim_ms)
+        self.slide.setEasingCurve(QEasingCurve.OutCubic)
+        self.slide.setStartValue(self.below)
+        self.slide.setEndValue(self.rest)
+        self.slide.start()
+        self.update()
+
+    def _slid(self):
+        if self.state == "up":
+            self.state = "hold"
+            self.hold.start(self.hold_ms)
+            self.bar.setDuration(self.hold_ms)
+            self.bar.start()
+        elif self.state == "down":
+            self.state = "idle"
+            self.hide()
+
+    def _bar(self, v):
+        self.left = float(v)
+        self.update()
+
+    def leave(self):
+        """아래로 내려가요 (머무는 시간이 끝났거나 클릭했을 때)."""
+        if self.state in ("down", "idle"):
+            return
+        self.hold.stop()
+        self.bar.stop()
+        self.slide.stop()
+        self.state = "down"
+        self.slide.setDuration(self.anim_ms)
+        self.slide.setEasingCurve(QEasingCurve.InCubic)
+        self.slide.setStartValue(self.pos())
+        self.slide.setEndValue(self.below)
+        self.slide.start()
+
+    def mousePressEvent(self, e):
+        self.leave()
+
+    def paintEvent(self, _):
+        if self.now is None:
+            return
+        k = self.k
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        box = QRectF(PAD, PAD, self.width() - PAD * 2, self.height() - PAD * 2)
+        rad = 18 * k
+        for i in range(6, 0, -1):                               # 부드러운 그림자
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 7 + (6 - i) * 2))
+            p.drawRoundedRect(box.adjusted(-i * 1.6, -i * 1.2, i * 1.6, i * 2.0), rad + i, rad + i)
+        bg = QColor(T.card_bg)
+        bg.setAlpha(240)
+        p.setBrush(bg)
+        p.setPen(QPen(T.border, 1))
+        p.drawRoundedRect(box, rad, rad)
+        x = box.left() + 20 * k
+        p.setPen(QColor(T.text2))
+        p.setFont(make_font(round(12 * k)))
+        p.drawText(QRectF(x, box.top() + 12 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter, "정시 알림")
+        p.setPen(QColor(T.text))
+        p.setFont(make_font(round(34 * k), True))
+        p.drawText(QRectF(x, box.top() + 28 * k, box.width() - 40 * k, 42 * k), Qt.AlignLeft | Qt.AlignVCenter,
+                   fmt_time(self.now.replace(minute=0), self.h24))
+        d = self.now
+        p.setPen(QColor(T.text2))
+        p.setFont(make_font(round(12 * k)))
+        p.drawText(QRectF(x, box.top() + 66 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter,
+                   f"{d.month}월 {d.day}일 {DAYS[d.weekday()]}요일")
+        bw = (box.width() - 40 * k) * self.left                 # 남은 시간 막대
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(T.accent))
+        p.drawRoundedRect(QRectF(x, box.bottom() - 12 * k, max(0.0, bw), 3 * k), 1.5 * k, 1.5 * k)
+        p.end()

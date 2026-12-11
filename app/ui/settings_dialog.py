@@ -5,15 +5,13 @@ import json
 import sys
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QCheckBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget, QFileDialog)
 
 import calendar_sync
-import guard
 import layout_store as LS
 import ui_style as UI
-import widget_settings as WS
 from appconfig import DEFAULT_CONFIG, from_raw
 from common import BASE, load_json
 from settings_apps import AppsTab
@@ -96,6 +94,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(scrolled(self.apps_tab), "연결·앱")
         tabs.addTab(self.status_tab, "상태 점검")
         tabs.addTab(self.backup_tab, "백업")
+        self._auto_state = self.auto.isChecked()          # 마지막으로 레지스트리에 반영한 '자동 실행' 상태 (바뀔 때만 다시 써요)
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         row = QHBoxLayout()
@@ -246,6 +245,25 @@ class SettingsDialog(QDialog):
         f3.addRow("나타나게 하려면", self.sup_key)
         lay.addLayout(f3)
         lay.addWidget(UI.hint("이 기능은 윈도우에서만 동작하고, 실제 동작은 확인 불가예요. 위젯이 안 나오면 여기를 끄고, '상태 점검' 탭에서 앞 창 판정을 확인하세요."))
+        lay.addWidget(hline())
+
+        lay.addWidget(UI.title("정시 알림"))
+        ch = c.get("chime", {})
+        f6 = UI.left_form()
+        self.sw_chime = UI.Switch()
+        self.sw_chime.setChecked(bool(ch.get("on", True)))
+        self.chime_hold = QDoubleSpinBox()
+        self.chime_hold.setRange(0.5, 60.0)
+        self.chime_hold.setSingleStep(0.5)
+        self.chime_hold.setDecimals(1)
+        self.chime_hold.setSuffix(" 초")
+        self.chime_hold.setValue(float(ch.get("hold_sec", 5.0)))
+        prev = QPushButton("미리 보기")
+        prev.clicked.connect(lambda: self.ctl.show_chime(hold=self.chime_hold.value()))
+        UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 화면 오른쪽 아래에서 올라왔다가 아래로 내려가요.")
+        UI.row(f6, "머무는 시간", self.chime_hold, "올라온 뒤 내려가기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 내려가요.")
+        f6.addRow("", prev)
+        lay.addLayout(f6)
         lay.addWidget(hline())
 
         lay.addWidget(UI.title("시작"))
@@ -486,6 +504,7 @@ class SettingsDialog(QDialog):
         c["panel_background"], c["shadow"] = self.sw_panel.isChecked(), self.sw_shadow.isChecked()
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.pos.currentData()
+        c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), "on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1)}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
                          "require_key": self.sup_key.currentData()}
@@ -514,17 +533,25 @@ class SettingsDialog(QDialog):
         return c
 
     def apply_(self):
+        """화면의 값을 저장하고 위젯에 반영해요. 바뀐 것이 없으면 아무것도 다시 하지 않아요."""
         cfg = self.collect()
         cals = self.cals_tab.collect()
+        cals_changed = False
         if cals or calendar_sync.CALENDARS_FILE.exists():
-            calendar_sync.save_calendars(cals)
-        try:
-            set_autostart(self.auto.isChecked())
-        except Exception as exc:                                # noqa: BLE001
-            QMessageBox.warning(self, "자동 실행", f"자동 실행 설정에 실패했어요: {exc}")
-        self.ctl.apply_config(cfg)
-        self.backup_tab.fill()
-        self.note.setText("적용했어요.")
+            cals_changed = calendar_sync.save_calendars(cals)
+        want = self.auto.isChecked()
+        if want != self._auto_state:                              # 자동 실행은 바꿨을 때만 레지스트리에 써요
+            self._auto_state = want                               # 실패해도 같은 경고가 계속 뜨지 않게 먼저 기록해요
+            try:
+                set_autostart(want)
+            except Exception as exc:                              # noqa: BLE001
+                QMessageBox.warning(self, "자동 실행", f"자동 실행 설정에 실패했어요: {exc}")
+        changed = self.ctl.apply_config(cfg)
+        if cals_changed:
+            self.ctl.calendars_changed()
+        if changed or cals_changed:
+            self.backup_tab.fill()
+        self.note.setText("적용했어요." if (changed or cals_changed) else "바뀐 내용이 없어요.")
         return True
 
     def reject(self):
@@ -564,7 +591,7 @@ class SettingsDialog(QDialog):
             LS.save_layouts(self.ctl.layouts)
             if "calendars" in data:
                 calendar_sync.save_calendars(data["calendars"])
-            self.ctl.apply_config(cfg)
+            self.ctl.apply_config(cfg, force=True)                 # 배치도 바뀌었을 수 있어서 전부 새로 반영해요
             self.accept()
         except Exception as exc:                                # noqa: BLE001
             QMessageBox.warning(self, "가져오기", f"가져오지 못했어요: {exc}")

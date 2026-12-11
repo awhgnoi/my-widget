@@ -1,10 +1,10 @@
 """설정 창 공통 꾸밈: 둥글고 부드러운 스타일시트, 스위치, 색 고르기 버튼."""
-from PySide6.QtCore import Property, QEvent, QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import Property, QRectF, QSize, Qt, Signal
 
 from anim import Anim
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtCore import QPointF
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QLabel, QPushButton, QSizePolicy,
                                QSpinBox, QVBoxLayout, QWidget)
 
 from theme import T

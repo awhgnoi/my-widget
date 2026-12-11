@@ -29,6 +29,8 @@ def norm_path(p):
 class ShortcutPicker(QDialog):
     """시작 메뉴·바탕화면의 바로가기를 검색해서 체크로 여러 개 고르는 작은 창. 이미 목록에 있는 것은 나오지 않아요."""
 
+    MAX_ROWS = 200                         # 한 번에 보여 줄 최대 개수 (아이콘을 읽는 시간이 길어지지 않게)
+
     def __init__(self, parent=None, existing=()):
         super().__init__(parent)
         self.setWindowTitle("프로그램 찾기")
@@ -75,7 +77,8 @@ class ShortcutPicker(QDialog):
     def fill(self):
         self.loading = True
         self.list.clear()
-        res = [(n, p) for n, p in search_shortcuts(self.q.text(), limit=120) if norm_path(p) not in self.existing]
+        found = [(n, p) for n, p in search_shortcuts(self.q.text(), limit=100000) if norm_path(p) not in self.existing]   # 이미 있는 것을 뺀 뒤에 개수를 자르려고 전부 받아요
+        res = found[:self.MAX_ROWS]
         for name, path in res:
             self.list.addItem(name)
             it = self.list.item(self.list.count() - 1)
@@ -86,7 +89,12 @@ class ShortcutPicker(QDialog):
             if ic is not None:
                 it.setIcon(ic)
         self.loading = False
-        self.note.setText("" if res else "추가할 바로가기를 찾지 못했어요 (윈도우에서만 확인 가능). '파일로 추가'를 쓰세요.")
+        if not res:
+            self.note.setText("추가할 바로가기를 찾지 못했어요 (윈도우에서만 확인 가능). '파일로 찾기…'를 쓰세요.")
+        elif len(found) > len(res):
+            self.note.setText(f"{len(found)}개 중 앞의 {len(res)}개만 보여요. 이름을 입력하면 더 찾아요.")
+        else:
+            self.note.setText("")
         self.show_count()
 
     def pick_file(self):
