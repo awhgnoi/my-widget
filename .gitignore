@@ -11,3 +11,4 @@ __pycache__/
 backups/
 *.tmp
 update_state.json
+todo.json
