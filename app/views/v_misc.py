@@ -2,7 +2,7 @@
 import colorsys
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QMenu, QToolTip
 
 from common import find_shortcut, open_target, resolve_icon
@@ -125,6 +125,8 @@ class AppsView(BaseView):
         self.apps = list(apps)
         self.icons = [resolve_icon(a) for a in self.apps]
         self.hover = None
+        self.press = self.drag = None                  # 누른 아이콘 / 끌고 있는 중인 아이콘
+        self.on_reorder = None                         # (이전 번호, 새 번호, 이 화면) -> 설정에 저장 (controller 가 연결)
 
     def shown_apps(self):
         n = int(self.opt("count", 0) or 0)
@@ -179,8 +181,22 @@ class AppsView(BaseView):
                 return ("more",) if (more > 0 and i == show) else ("app", idx[i])
         return None
 
+    DRAG_PX = 6.0                                # 이만큼 움직이면 '끌기'로 봐요 (그보다 작으면 그냥 클릭)
+
     def mouseMoveEvent(self, e):
-        hit = self._at(self.lpos(e))
+        pos = self.lpos(e)
+        if self.press is not None and (e.buttons() & Qt.LeftButton):
+            if self.drag is None and (pos - self.press[1]).manhattanLength() > self.DRAG_PX:
+                self.drag = {"src": self.press[0][1], "pos": pos, "dst": None}          # 끌기 시작
+                QToolTip.hideText()
+            if self.drag is not None:
+                hit = self._at(pos)
+                self.drag["pos"] = pos
+                self.drag["dst"] = (hit[1] if hit[0] == "app" else len(self.apps) - 1) if hit else None
+                self.setCursor(Qt.ClosedHandCursor)
+                self.update()
+                return
+        hit = self._at(pos)
         if hit != self.hover:
             self.hover = hit
             self.update()
@@ -189,8 +205,9 @@ class AppsView(BaseView):
             QToolTip.showText(e.globalPosition().toPoint(), self.apps[hit[1]]["name"], self)
 
     def leaveEvent(self, _):
-        self.hover = None
-        self.update()
+        if self.drag is None:
+            self.hover = None
+            self.update()
 
     def open_app(self, i):
         a = self.apps[i]
@@ -198,13 +215,26 @@ class AppsView(BaseView):
         if target:
             open_target(target)
 
+    def reorder(self, src, dst, notify=True):
+        """src 번째 프로그램을 dst 번째 자리로 옮겨요. notify 면 관리자(controller)에게 알려서 설정에 저장하게 해요."""
+        n = len(self.apps)
+        if not (0 <= src < n and 0 <= dst < n) or src == dst:
+            return False
+        self.apps.insert(dst, self.apps.pop(src))
+        self.icons.insert(dst, self.icons.pop(src))
+        self.__dict__.pop("_pm", None)                       # 아이콘 그림 캐시는 번호로 기억해서 비워요
+        self.update()
+        if notify and self.on_reorder:
+            self.on_reorder(src, dst, self)
+        return True
+
     def mousePressEvent(self, e):
         hit = self._at(self.lpos(e))
         if e.button() != Qt.LeftButton or not hit:       # 왼쪽 클릭에서만 열어요 (오른쪽 클릭은 메뉴로 넘겨요)
             e.ignore()
             return
         if hit[0] == "app":
-            self.open_app(hit[1])
+            self.press, self.drag = (hit, self.lpos(e)), None        # 떼었을 때 열거나(클릭), 움직이면 끌어서 순서를 바꿔요
             return
         idx, s, lab, show, more, rects = self.layout()
         m = QMenu(self)
@@ -213,6 +243,21 @@ class AppsView(BaseView):
         act = m.exec(e.globalPosition().toPoint())
         if act is not None:
             self.open_app(act.data())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or self.press is None:
+            e.ignore()
+            return
+        press, drag = self.press, self.drag
+        self.press, self.drag = None, None
+        if drag is not None:
+            if drag["dst"] is not None:
+                self.reorder(drag["src"], drag["dst"])
+            self.hover = self._at(self.lpos(e))
+            self.update_cursor(self.hover)
+            self.update()
+        elif self._at(self.lpos(e)) == press[0]:             # 같은 아이콘 위에서 뗐을 때만 열어요
+            self.open_app(press[0][1])
 
     def icon_pm(self, k, ic, px):
         """가장 큰 원본에서 화면 픽셀 크기로 부드럽게 줄여 둬요 (작은 원본을 억지로 키우지 않아요)."""
@@ -231,16 +276,12 @@ class AppsView(BaseView):
         try:
             idx, s, lab, show, more, rects = self.layout()
             a, b, _c = T.btn
-            for i, r in enumerate(rects):
-                is_more = more > 0 and i == show
-                hov = self.hover == (("more",) if is_more else ("app", idx[i] if i < len(idx) else -1))
+            drag = self.drag
+
+            def tile(r, k, hov, name_below=True):
                 p.setPen(Qt.NoPen)
                 p.setBrush(css_color(b if hov else a))
                 p.drawRoundedRect(r, s * 0.27, s * 0.27)
-                if is_more:
-                    draw_text(p, r, f"+{more}", max(10, s * 0.32), T.text_hi, True, Qt.AlignCenter, elide=False)
-                    continue
-                k = idx[i]
                 ic = self.icons[k]
                 if ic is not None:
                     side = s * 0.68
@@ -250,8 +291,33 @@ class AppsView(BaseView):
                     p.setBrush(tile_color(self.apps[k]["name"]))
                     p.drawRoundedRect(r.adjusted(s * .12, s * .12, -s * .12, -s * .12), s * .2, s * .2)
                     draw_text(p, r, self.apps[k]["name"][:1].upper(), max(11, s * 0.4), "#ffffff", True, Qt.AlignCenter, elide=False)
-                if lab:
+                if lab and name_below:
                     lx, rx = max(0.0, r.x() - 4), min(self.lw, r.right() + 4)          # 이름이 칸 밖으로 잘리지 않게 안쪽으로 맞춰요
                     draw_text(p, QRectF(lx, r.bottom() + 1, rx - lx, 12), self.apps[k]["name"], 9.5, T.text2, False, Qt.AlignCenter)
+
+            for i, r in enumerate(rects):
+                is_more = more > 0 and i == show
+                if is_more:
+                    hov = self.hover == ("more",)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(css_color(b if hov else a))
+                    p.drawRoundedRect(r, s * 0.27, s * 0.27)
+                    draw_text(p, r, f"+{more}", max(10, s * 0.32), T.text_hi, True, Qt.AlignCenter, elide=False)
+                    continue
+                k = idx[i]
+                dim = drag is not None and k == drag["src"]
+                if dim:
+                    p.setOpacity(0.3)                                  # 끌고 있는 아이콘의 원래 자리는 흐리게
+                tile(r, k, self.hover == ("app", k) and drag is None)
+                p.setOpacity(1.0)
+                if drag is not None and drag["dst"] == k and k != drag["src"]:          # 놓을 자리
+                    p.setPen(QPen(QColor(T.accent), 2.0))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), s * 0.3, s * 0.3)
+            if drag is not None:                                       # 손가락(마우스)을 따라다니는 아이콘
+                c = drag["pos"]
+                p.setOpacity(0.92)
+                tile(QRectF(c.x() - s / 2, c.y() - s / 2, s, s), drag["src"], True, False)
+                p.setOpacity(1.0)
         finally:
             p.end()
