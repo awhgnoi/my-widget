@@ -3,7 +3,7 @@ import copy
 
 from common import load_json, save_json
 
-VERSION = 6
+VERSION = 7
 
 DEFAULT_CONFIG = {
     "version": VERSION,
@@ -23,7 +23,7 @@ DEFAULT_CONFIG = {
     "bar_gap": 10,                 # 흰색 바와 화면 가장자리 사이 거리(px)
     "bar_shift": 0,                # 흰색 바를 위젯 세로 중심에서 아래로(+)/위로(-) 옮기는 거리(px)
     "show_bar": True,              # 위젯을 여는 자리(화면 옆 가장자리)에 항상 보이는 흰색 세로 바
-    "auto_update": False,          # 켜면 아래 저장소에 새 버전이 올라올 때 자동으로 고쳐요
+    "auto_update": True,           # 켜면 아래 저장소에 새 버전이 올라올 때 자동으로 고쳐요
     "update_repo": "awhgnoi/my-widget",             # 깃허브 저장소 "아이디/저장소이름" (공개 저장소만)
     "update_branch": "main",
     "update_hours": 6,             # 새 버전을 확인하는 간격(시간)
@@ -75,6 +75,8 @@ def migrate(cfg):
             cfg["fade_in_ms"], cfg["fade_out_ms"] = DEFAULT_CONFIG["fade_in_ms"], DEFAULT_CONFIG["fade_out_ms"]
         if cfg.get("version", 0) < 3:
             cfg["background_opacity"] = DEFAULT_CONFIG["background_opacity"]
+        if cfg.get("version", 0) < 7:
+            cfg["auto_update"] = True                                  # 업데이트는 항상 받아요
         cfg["version"] = VERSION
     if str(cfg.get("weather_url", "")).startswith("https://search.naver.com/search.naver"):
         cfg["weather_url"] = DEFAULT_CONFIG["weather_url"]                   # 예전 기본 주소는 새 주소로

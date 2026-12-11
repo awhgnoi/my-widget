@@ -6,7 +6,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 import backup
@@ -519,7 +519,10 @@ class Controller(QObject):
 
     def keep_open(self):
         """설정창·위젯 설정창·메뉴가 열려 있는 동안에는 위젯이 내려가지 않아요."""
-        return bool(self.settings or self.wdialogs or self.menu_open or QApplication.activePopupWidget() is not None)   # 프로그램 '+n' 메뉴 같은 팝업도 포함
+        pop = QApplication.activePopupWidget()
+        if pop is not None and pop is getattr(self, "_tray_menu", None):
+            pop = None                                    # 트레이 메뉴가 떠 있다고 위젯까지 띄우지 않아요
+        return bool(self.settings or self.wdialogs or self.menu_open or pop is not None)   # 프로그램 '+n' 메뉴 같은 팝업도 포함
 
     def suppressed(self, now):
         """작업 중 오작동 방지: 위젯을 띄우면 안 되는 상황인가 (0.25초 동안은 이전 판정을 써요)."""
@@ -640,9 +643,8 @@ class Controller(QObject):
         acts[m.addAction("위치 설정")] = ("edit", "full")
         acts[m.addAction("종료")] = ("quit",)
         m.addSeparator()
-        up = m.addAction("업데이트 받기 (새 버전 있음)" if self.updater.available else "업데이트 (최신 상태)")
-        up.setEnabled(bool(self.updater.available))
-        acts[up] = ("update",)
+        up = m.addAction("업데이트 받기 (새 버전 있음)" if self.updater.available else "업데이트 받기")
+        acts[up] = ("update",)                                         # 항상 눌러 볼 수 있어요 (누르면 바로 받아서 다시 시작)
         self.updater.refresh_available()                              # 다음에 열 때를 위해 조용히 다시 확인
         self.menu_open = True
         try:
@@ -747,6 +749,20 @@ class Controller(QObject):
                 pos = QCursor.pos()
                 h = m.sizeHint().height()
                 m.popup(QPoint(pos.x() + 6, pos.y() - h - 6))
+                m.activateWindow()
+                self._tray_t0 = time.monotonic()
+                self._tray_watch.start()
+        def _watch():
+            """메뉴 바깥(다른 창·바탕화면 포함)을 누르면 메뉴를 닫아요."""
+            if not m.isVisible():
+                self._tray_watch.stop()
+            elif time.monotonic() - self._tray_t0 > 0.4 and QGuiApplication.mouseButtons() != Qt.NoButton \
+                    and not m.frameGeometry().contains(QCursor.pos()):
+                m.hide()
+                self._tray_watch.stop()
+        self._tray_watch = QTimer(self)
+        self._tray_watch.setInterval(60)
+        self._tray_watch.timeout.connect(_watch)
         tray.activated.connect(_on_tray)
         self._tray_menu = m
         tray.show()
