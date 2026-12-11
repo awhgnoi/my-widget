@@ -172,7 +172,7 @@ class VolumeController(QObject):
             print("볼륨 제어(pycaw) 사용 불가:", exc)
             self.state.emit(-1, False)
             return
-        ticks = 0
+        ticks, last = 0, None
         while True:
             try:
                 cmd = self.q.get(timeout=1.0)
@@ -188,7 +188,9 @@ class VolumeController(QObject):
                     elif cmd[0] == "mute":
                         vol.SetMute(0 if vol.GetMute() else 1, None)
                 pct, muted = self._read(dev, vol)
-                self.state.emit(pct, muted)
+                if (pct, muted) != last:                 # 값이 바뀌었을 때만 알려요 (1초마다 같은 값을 계속 보내지 않게)
+                    last = (pct, muted)
+                    self.state.emit(pct, muted)
             except Exception as exc:
                 print("볼륨 읽기/쓰기 실패:", exc)
 
@@ -242,7 +244,7 @@ def _sessions():
 
 
 def _session_text(s):
-    name = exe = ""
+    name = ""
     try:
         if s.Process is not None:
             name = s.Process.name()

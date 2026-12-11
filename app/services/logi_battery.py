@@ -6,7 +6,6 @@
 - Qt 없이 단독으로 동작해요.
 """
 import re
-import sys
 import time
 
 LOGITECH = 0x046D
@@ -79,6 +78,16 @@ class Link:
         return None
 
 
+def ask(link, dev, feat, func, params=(0, 0, 0), tries=3, timeout=0.8):
+    """요청을 보내고 응답(bytes)을 받아요. 키보드처럼 졸다가 늦게 답하는 기기를 위해 시간 초과면 몇 번 더 시도해요. 오류 응답이면 바로 'error'."""
+    r = None
+    for _ in range(tries):
+        r = link.request(dev, feat, func, params, timeout=timeout)
+        if r is not None:
+            return r
+    return r
+
+
 def read_device(link, dev, log=None):
     """수신기의 dev 번호 기기 하나를 읽어요 -> {'name','battery','charging','feature'} 또는 None."""
     log = log or (lambda *_: None)
@@ -94,19 +103,21 @@ def read_device(link, dev, log=None):
     if not ok:
         log(f"  기기 {dev}: 응답 없음")
         return None
-    r = link.request(dev, 0x00, 0, (0x00, F_FEATURE_SET & 0xFF, 0))      # 루트: IFeatureSet 위치
+    r = ask(link, dev, 0x00, 0, (0x00, F_FEATURE_SET & 0xFF, 0))      # 루트: IFeatureSet 위치
     if not isinstance(r, (bytes, bytearray)) or r[0] == 0:
-        log(f"  기기 {dev}: 기능 목록을 못 읽음")
+        log(f"  기기 {dev}: 기능 목록을 못 읽음 (루트 응답: {r!r})")
         return None
     fs = r[0]
-    r = link.request(dev, fs, 0)
+    r = ask(link, dev, fs, 0)
     if not isinstance(r, (bytes, bytearray)):
+        log(f"  기기 {dev}: 기능 개수를 못 읽음 (응답: {r!r})")
         return None
     count = r[0]
     fmap = {}
     for i in range(count + 1):
-        r = link.request(dev, fs, 1, (i, 0, 0))
+        r = ask(link, dev, fs, 1, (i, 0, 0))
         if not isinstance(r, (bytes, bytearray)):
+            log(f"  기기 {dev}: 기능 {i}번을 못 읽음 (응답: {r!r}) — 여기까지 읽은 {len(fmap)}개로 계속해요")
             break
         fmap[(r[0] << 8) | r[1]] = i
     log(f"  기기 {dev}: 기능 {len(fmap)}개, 배터리 기능 = {[hex(k) for k in (F_BAT_LEVEL, F_BAT_VOLT, F_BAT_UNIFIED) if k in fmap]}")
@@ -127,8 +138,9 @@ def read_device(link, dev, log=None):
     for feat, func in ((F_BAT_LEVEL, 0), (F_BAT_UNIFIED, 1), (F_BAT_VOLT, 0)):
         if feat not in fmap:
             continue
-        r = link.request(dev, fmap[feat], func)
+        r = ask(link, dev, fmap[feat], func)
         if not isinstance(r, (bytes, bytearray)):
+            log(f"  기기 {dev}: 배터리 기능 0x{feat:04x} 응답 없음 ({r!r})")
             continue
         if feat == F_BAT_LEVEL:
             return {"name": name, "battery": int(r[0]), "charging": is_charging(r[2]), "feature": "0x1000"}

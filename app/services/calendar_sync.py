@@ -3,7 +3,6 @@ import json
 import os
 import urllib.request
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import icalendar
 import recurring_ical_events
@@ -13,6 +12,7 @@ CALENDARS_FILE = BASE / "calendars.json"     # iCal 주소가 들어 있어서 G
 CACHE_FILE = BASE / "events_cache.json"
 PALETTE = ["#60a5fa", "#34d399", "#fbbf24", "#f472b6", "#a78bfa"]
 PAST_DAYS, FUTURE_DAYS = 7, 200
+MAX_BYTES = 20 * 1024 * 1024      # 캘린더 파일 하나의 최대 크기 (이보다 크면 잘못된 주소로 보고 받지 않아요)
 
 
 def load_calendars(include_disabled=False):
@@ -43,7 +43,15 @@ def _write_json(path, data, **kw):
 
 
 def save_calendars(cals):
+    """calendars.json 을 저장해요. 내용이 그대로면 다시 쓰지 않고 False, 바뀌어서 썼으면 True 를 돌려줘요."""
+    text = json.dumps(cals, ensure_ascii=False, indent=2)
+    try:
+        if CALENDARS_FILE.read_text(encoding="utf-8") == text:
+            return False
+    except (OSError, ValueError):
+        pass
     _write_json(CALENDARS_FILE, cals, indent=2)
+    return True
 
 
 def _to_local_naive(dt):
@@ -82,21 +90,30 @@ def _download(url, timeout=15):
         url = "https://" + url[len("webcal://"):]
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        data = r.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("캘린더 파일이 너무 커요 (20MB 초과)")
+    return data
 
 
 def fetch_all(cals=None):
     cals = cals if cals is not None else load_calendars()
-    events, ok = [], 0
+    events, ok, fresh, failed = [], 0, set(), []
     for i, c in enumerate(cals):
+        name = c.get("name", "")
         try:
             text = _download(c["url"])
-            events += parse_ics(text, c.get("name", ""), c.get("color") or PALETTE[i % len(PALETTE)])
+            events += parse_ics(text, name, c.get("color") or PALETTE[i % len(PALETTE)])
             ok += 1
+            fresh.add(name)
         except Exception as exc:
-            print("캘린더 불러오기 실패:", c.get("name"), exc)
+            print("캘린더 불러오기 실패:", name, exc)
+            failed.append(name)
     if cals and ok == 0:
         raise RuntimeError("모든 캘린더를 불러오지 못했어요")
+    if failed:                                  # 일부만 실패했으면 그 캘린더는 지난번에 받은 일정을 그대로 둬요 (잠깐 안 된다고 일정이 사라져 보이지 않게)
+        stale = {n for n in failed if n not in fresh}
+        events += [e for e in load_cache() if e.get("calendar") in stale]
     _write_json(CACHE_FILE, events)
     return events
 
