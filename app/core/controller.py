@@ -868,6 +868,7 @@ class Controller(QObject):
         self.backup_soon()
         self.b_timer.setInterval(int(self.cfg["bluetooth"]["refresh_min"]) * 60000)
         self.bt.use_logi = self.cfg["bluetooth"].get("logi", True)
+        self.sync_airpods()
         self.refresh_opts()
         for v in self.views["music"]:
             self.hook_music(v)
