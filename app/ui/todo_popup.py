@@ -10,7 +10,9 @@ from PySide6.QtWidgets import QPlainTextEdit, QWidget
 from setwindow import paint_shadow
 from theme import T
 from vbase import font, with_alpha
-from v_todo import LINE_H, draw_todo
+from datetime import datetime, timedelta
+
+from v_todo import LINE_H, draw_time_panel, draw_todo
 
 PX = 12.5
 
@@ -56,6 +58,7 @@ class TodoPopup(QWidget):
         self.setGeometry(self.end.adjusted(-self.sh, -self.sh, self.sh, self.sh))
         self.t = 0.0
         self.edit = None                                       # (번호 또는 None=새 항목)
+        self.edit_time = None                                  # 입력 중인 항목의 알림 시간 "HH:MM" 또는 None
         self.ed = None
         self.closing = False
         self._was_active = False
@@ -115,6 +118,7 @@ class TodoPopup(QWidget):
         self.commit()
         self.edit = idx
         text = "" if idx is None else self.items[idx]["text"]
+        self.edit_time = None if idx is None else self.items[idx].get("time")
         self.ed = _Editor(self, self.close_now)
         self.ed.setPlainText(text)
         self.ed.setFont(font(PX * self.k))
@@ -153,12 +157,23 @@ class TodoPopup(QWidget):
         self.ed.hide()
         self.ed.deleteLater()
         self.ed, self.edit = None, None
+        tm, self.edit_time = self.edit_time, None
         if idx is None:
             if text.strip():
-                self.items.append({"text": text, "done": False})
+                it = {"text": text, "done": False}
+                if tm:
+                    it["time"] = tm
+                self.items.append(it)
         elif 0 <= idx < len(self.items):
             if text.strip():
-                self.items[idx]["text"] = text
+                it = self.items[idx]
+                it["text"] = text
+                if tm != it.get("time"):                       # 시간을 바꾸면 '오늘 알림 보냄' 표시도 새로 시작해요
+                    it.pop("alerted", None)
+                if tm:
+                    it["time"] = tm
+                else:
+                    it.pop("time", None)
             else:
                 del self.items[idx]
         self.on_change()
@@ -167,7 +182,7 @@ class TodoPopup(QWidget):
     def _edit_state(self):
         if self.edit is None and self.ed is None:
             return None
-        return (self.edit, self.ed.toPlainText() if self.ed else "")
+        return (self.edit, self.ed.toPlainText() if self.ed else "", self.edit_time)
 
     def _place_editor(self):
         if not self.ed:
@@ -212,6 +227,11 @@ class TodoPopup(QWidget):
         p.setOpacity(max(0.0, min(1.0, (self.t - 0.15) / 0.5)))
         end_w = (self.end.width() - 28 * k) / k
         draw_todo(p, min(w, end_w) if self.t < 1 else w, h, self.items, PX, self._edit_state(), False, self.hits, rects=self.rects, real_editor=True)
+        if self.ed is not None:
+            self.hits[:0] = []                                   # (패널 칸이 목록 칸보다 먼저 눌리도록 앞에 넣어요)
+            panel = []
+            draw_time_panel(p, w, h, self.edit_time, panel)
+            self.hits[:0] = panel
         if self.ed is not None and self.rects.get("edit") is not None:
             self._place_editor()
 
@@ -228,6 +248,9 @@ class TodoPopup(QWidget):
         if e.button() != Qt.LeftButton or self.closing:
             return
         name = self._hit(e.position())
+        if isinstance(name, tuple) and name[0] in ("th", "tm", "chip", "tclear"):
+            self.time_action(name[0], name[1])
+            return
         if name == "add":
             self.begin_edit(None)
         elif isinstance(name, tuple) and name[0] == "check":
@@ -241,6 +264,30 @@ class TodoPopup(QWidget):
             self.begin_edit(name[1])
         else:
             self.commit()
+
+    def time_action(self, kind, v):
+        """알림 시간 바꾸기: 시(±1시간), 분(±5분), +n분(지금부터), 지우기."""
+        if self.ed is None:
+            return
+        if kind == "tclear":
+            self.edit_time = None
+        elif kind == "chip":
+            self.edit_time = (datetime.now() + timedelta(minutes=int(v))).strftime("%H:%M")
+        else:
+            h, m = (int(x) for x in self.edit_time.split(":")) if self.edit_time else (datetime.now().hour, datetime.now().minute // 5 * 5)
+            if self.edit_time:
+                if kind == "th":
+                    h = (h + v) % 24
+                else:
+                    m = (m + 5 * v) % 60
+            self.edit_time = f"{h:02d}:{m:02d}"
+        self.update()
+
+    def wheelEvent(self, e):
+        name = self._hit(e.position())
+        if isinstance(name, tuple) and name[0] in ("th", "tm"):
+            self.time_action(name[0], 1 if e.angleDelta().y() > 0 else -1)
+        e.accept()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:

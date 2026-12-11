@@ -1,5 +1,5 @@
 """마우스를 화면 가장자리의 정해진 곳에 올렸을 때만 나타나는 작은 위젯 창.
- - 화면 위쪽 가운데: 시계만
+ - 화면 위쪽 가운데(가로 50% 구간): 시계만
  - 화면 오른쪽 아래 모서리: 배터리만
 평소에는 숨어 있고, 마우스가 벗어나면 잠시 뒤 사라져요. 안의 내용은 위젯의 박스(Card)를 그대로 써요."""
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QRectF, Qt
@@ -62,7 +62,7 @@ class HoverPopup(QWidget):
         sg = self.ctl.geo.screen.geometry()
         k = self.ctl.geo.scale
         if self.spot == "top_center":
-            zw = max(120, round(min(self.cw, 360 * k)))
+            zw = round(sg.width() * 0.5)                                       # 화면 가로의 가운데 50%
             return QRect(sg.center().x() - zw // 2, sg.top(), zw, max(3, round(4 * k)))
         c = max(4, round(float(self.ctl.cfg.get("hover", {}).get("corner_px", 14)) * k))
         return QRect(sg.right() + 1 - c, sg.bottom() + 1 - c, c, c)
