@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-for _sub in ("ui", "views", "services", "core"):             # 코드는 app 폴더 아래 종류별로 나뉘어 있어요 (먼저 넣은 것이 뒤로 가요)
+for _sub in ("ui", "views", "services", "dock", "core"):             # 코드는 app 폴더 아래 종류별로 나뉘어 있어요 (먼저 넣은 것이 뒤로 가요)
     sys.path.insert(0, str(ROOT / "app" / _sub))
 
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
