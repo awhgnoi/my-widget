@@ -2,6 +2,7 @@
 import copy
 import threading
 import time
+import traceback
 from datetime import datetime
 from urllib.parse import quote
 
@@ -70,7 +71,7 @@ class Controller(QObject):
     LIVE_KEYS = frozenset({"auto_update", "update_repo", "update_branch", "update_hours", "backup_keep",
                            "calendar_refresh_min", "weather_refresh_min", "resize_anim_ms", "fade_in_ms", "fade_out_ms",
                            "hide_delay_sec", "trigger_height", "page_on_show", "suppress", "app_paths", "weather_url",
-                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods"})
+                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods", "dock"})
 
     def __init__(self, cfg, holidays):
         super().__init__()
@@ -105,6 +106,7 @@ class Controller(QObject):
         self.vstate = (-1, False)
         self.todo_items = todo_store.load()
         self.todo_pop = None
+        self.dock = None                                # 화면 아래 가운데 독 (sync_dock 이 만들어요)
         self.vol.state.connect(self.on_volume)
         self.mvol = media.AppVolume()               # 유튜브 뮤직(키워드에 맞는 앱) 전용 볼륨
         self.mvol_state = (-1, 0)
@@ -129,6 +131,7 @@ class Controller(QObject):
         self._chime_key = (_n.day, _n.hour, _n.minute)        # 마지막으로 알림 여부를 살핀 '분'
         self.build_windows()
         self.tray = self.make_tray()
+        self.sync_dock()
         from updater import AutoUpdater
         self.updater = AutoUpdater(self)
         for ms, fn in ((1000, self.tick), (80, self.poll), (3000, self.poll_appvol)):
@@ -147,6 +150,7 @@ class Controller(QObject):
         self.bk_timer = QTimer(self, interval=20000, singleShot=True)       # 설정을 바꾼 뒤 백업은 마지막 변경 20초 뒤에 한 번만
         self.bk_timer.timeout.connect(self.backup_now)
         QApplication.instance().aboutToQuit.connect(self.flush_backup)
+        QApplication.instance().aboutToQuit.connect(self.stop_dock)
         self.store.changed.connect(self.update_all)
         self.refresh_all()
         self.autogeocode()
@@ -285,7 +289,14 @@ class Controller(QObject):
         if card is None:
             return
         rect = QRect(card.mapToGlobal(QPoint(0, 0)), card.size())
-        self.todo_pop = TodoPopup(self, rect, self.todo_items, self.todo_changed, add, on_closed=self._todo_closed)
+        self.open_todo_at(rect, add)
+
+    def open_todo_at(self, rect, add=False, above=False):
+        """할 일 팝업을 주어진 화면 자리(rect)에서 커지게 열어요 (above=True 면 그 자리 위쪽에 떠요: 독의 시계 칸용)."""
+        if self.todo_pop is not None:
+            return
+        self.todo_pop = TodoPopup(self, QRect(rect), self.todo_items, self.todo_changed, add, on_closed=self._todo_closed,
+                                  place="above" if above else "center")
 
     def _todo_closed(self):
         self.todo_pop = None
@@ -447,6 +458,8 @@ class Controller(QObject):
         now = datetime.now()
         for v in self.views["clock"]:
             v.set_now(now)
+        if self.dock is not None:
+            self.dock.tick(now)
         key = (now.day, now.hour, now.minute)
         if key != self._chime_key:                                              # 분이 바뀔 때마다 한 번: 정각이거나 정해 둔 시간이면 알림
             self._chime_key = key
@@ -891,6 +904,7 @@ class Controller(QObject):
         m.addAction("위치 설정", lambda: self.start_edit("full"))
         m.addAction("지금 새로고침", self.refresh_all)
         m.addAction("업데이트 확인", self.check_update_now)
+        self._dock_action = m.addAction("독 끄기", self.toggle_dock)
         m.addSeparator()
         m.addAction("종료", QApplication.quit)
         def _on_tray(r):
@@ -919,6 +933,38 @@ class Controller(QObject):
         self._tray_menu = m
         tray.show()
         return tray
+
+    def sync_dock(self):
+        """설정의 '독 켜기'에 맞춰 독을 만들거나 없애고, 켜져 있으면 크기·모니터 변경을 반영해요. 독이 문제를 일으켜도 위젯은 계속 돌아가요."""
+        on = bool((self.cfg.get("dock") or {}).get("on", True))
+        try:
+            if on and self.dock is None:
+                from dock_ctl import DockController
+                self.dock = DockController(self)
+            elif not on and self.dock is not None:
+                self.stop_dock()
+            elif self.dock is not None:
+                self.dock.apply_config()
+        except Exception:                                  # noqa: BLE001
+            print("독을 시작하지 못했어요 (독 없이 위젯만 계속 돌아가요):")
+            traceback.print_exc()
+            self.dock = None
+        act = getattr(self, "_dock_action", None)
+        if act is not None:
+            act.setText("독 끄기" if self.dock is not None else "독 켜기")
+
+    def stop_dock(self):
+        dock, self.dock = self.dock, None
+        if dock is not None:
+            try:
+                dock.shutdown()
+            except Exception:                              # noqa: BLE001
+                traceback.print_exc()
+
+    def toggle_dock(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["dock"] = dict(cfg.get("dock") or {}, on=self.dock is None)
+        self.apply_config(cfg)
 
     def check_update_now(self):
         c = self.cfg
@@ -1050,6 +1096,7 @@ class Controller(QObject):
             self.build_windows()                           # 모양·배치·장소·프로그램 목록 등이 바뀌었으면 창을 새로 만들어요
         else:
             self.sync_bar()                                # 안내 막대의 위치·표시만 바뀐 경우
+        self.sync_dock()
         self.refresh_changed(old, diff)
 
     def refresh_changed(self, old, diff):

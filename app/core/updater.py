@@ -18,7 +18,7 @@ API = "https://api.github.com"
 ARCHIVE = "https://codeload.github.com"
 from paths import ROOT as HERE, cleanup_legacy
 STATE = "update_state.json"
-KEEP = {"calendars.json", "config.json", "layout.json", "todo.json", "update_state.json"}
+KEEP = {"calendars.json", "config.json", "layout.json", "todo.json", "dock.json", "memo.json", "update_state.json"}
 SKIP_DIRS = {".venv", "backups", "__pycache__", ".git"}
 
 

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from paths import ROOT as BASE
-FILES = ("config.json", "layout.json", "calendars.json")
+FILES = ("config.json", "layout.json", "calendars.json", "dock.json")
 CODE_PREFIX = "code_"            # 업데이트가 코드를 덮어쓰기 전에 원래 파일을 보관한 폴더
 CODE_KEEP = 5                    # 코드 보관 폴더는 최근 5개만 남겨요
 

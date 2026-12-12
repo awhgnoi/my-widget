@@ -135,22 +135,23 @@ def search_shortcuts(query, limit=40):
 IMAGE_EXT = (".ico", ".png", ".jpg", ".jpeg", ".bmp", ".svg")
 
 
-def read_lnk_icon(path):
-    """바로가기(.lnk) 파일 안에 적힌 아이콘 위치를 읽어요 (MS-SHLLINK 형식). 크롬 앱(.ico)도 여기서 찾아요. (경로, 번호)"""
+def read_lnk_fields(path):
+    """바로가기(.lnk) 파일 안에 적힌 값을 읽어요 (MS-SHLLINK 형식): {"icon": 아이콘 파일, "index": 아이콘 번호, "args": 실행 인수}.
+    크롬 앱(.ico·--app-id=…)도 여기서 찾아요. 읽을 수 없으면 빈 값."""
+    out = {"icon": "", "index": 0, "args": ""}
     try:
         with open(path, "rb") as f:
             d = f.read(1 << 16)
         if len(d) < 76 or int.from_bytes(d[0:4], "little") != 0x4C:
-            return "", 0
+            return out
         flags = int.from_bytes(d[0x14:0x18], "little")
-        index = int.from_bytes(d[0x38:0x3C], "little", signed=True)
+        out["index"] = int.from_bytes(d[0x38:0x3C], "little", signed=True)
         pos = 76
         if flags & 1:                                   # 대상 ID 목록
             pos += 2 + int.from_bytes(d[pos:pos + 2], "little")
         if flags & 2:                                   # 링크 정보
             pos += int.from_bytes(d[pos:pos + 4], "little")
         unicode_ = bool(flags & 0x80)
-        icon = ""
         for bit, key in ((0x04, "name"), (0x08, "rel"), (0x10, "cwd"), (0x20, "args"), (0x40, "icon")):
             if not flags & bit:
                 continue
@@ -161,10 +162,18 @@ def read_lnk_icon(path):
             else:
                 val, pos = d[pos:pos + n].decode("mbcs" if sys.platform == "win32" else "latin-1", "ignore"), pos + n
             if key == "icon":
-                icon = val
-        return os.path.expandvars(icon), index
+                out["icon"] = os.path.expandvars(val)
+            elif key == "args":
+                out["args"] = val
+        return out
     except Exception:
-        return "", 0
+        return {"icon": "", "index": 0, "args": ""}
+
+
+def read_lnk_icon(path):
+    """바로가기(.lnk) 파일 안에 적힌 아이콘 위치를 읽어요. (경로, 번호)"""
+    f = read_lnk_fields(path)
+    return f["icon"], f["index"]
 
 
 def _locate(cand):

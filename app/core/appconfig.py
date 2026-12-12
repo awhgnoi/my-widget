@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
     "backup_keep": 10,
     "airpods": {"on": True, "anim": True, "spin": "once", "place": "top_center", "hold_sec": 6.0, "min_rssi": -70, "cooldown_sec": 60},   # 에어팟 팝업: 켜기, 위치, 머무는 시간, 신호 세기 기준(클수록 가까워야 함), 다시 띄우기까지 최소 간격(초)
     "hover": {"clock": {"on": True, "w": 2, "h": 2}, "bt": {"on": True, "w": 2, "h": 3}, "dwell_ms": 120, "corner_px": 14},   # 마우스를 올리면 나타나는 팝업: 위쪽 가운데=시계, 오른쪽 아래 모서리=배터리 (w,h 는 칸 수)
+    "dock": {"on": True, "size_pct": 100, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6},   # 독(화면 아래 가운데 앱 막대): 켜기, 크기(%), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
     "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "place": "top_center", "size_pct": 100,
                 "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "exit": "fade", "fade_ms": 600},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms), 위치, 크기(%)
 }
@@ -103,6 +104,7 @@ RANGES = {
     "chime.hold_sec": (0.5, 60.0), "chime.anim_ms": (0, 5000), "chime.size_pct": (50, 250), "chime.bg_opacity": (10, 100),
     "chime.fade_ms": (100, 5000),
     "hover.dwell_ms": (0, 1500), "hover.corner_px": (4, 60),
+    "dock.size_pct": (50, 200), "dock.stack_max": (1, 4), "dock.hide_sec": (0.5, 30.0), "dock.preview_ms": (0, 2000), "dock.downloads": (1, 12),
     "hover.clock.w": (1, 6), "hover.clock.h": (1, 6), "hover.bt.w": (1, 6), "hover.bt.h": (1, 6),
 }
 
