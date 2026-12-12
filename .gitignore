@@ -12,3 +12,5 @@ backups/
 *.tmp
 update_state.json
 todo.json
+dock.json
+memo.json
