@@ -22,8 +22,15 @@ def font(px, bold=False):
     return make_font(int(round(px)), bold)
 
 
+@lru_cache(maxsize=512)
+def metrics(px, bold=False):
+    return QFontMetrics(font(px, bold))
+
+
+@lru_cache(maxsize=4096)
 def text_w(s, px, bold=False):
-    return QFontMetrics(font(px, bold)).horizontalAdvance(s)
+    """글자 너비. 같은 글자·크기는 다시 재지 않고 기억해 둬요 (시계 숫자가 움직이는 동안 매 프레임 쓰여요)."""
+    return metrics(px, bold).horizontalAdvance(s)
 
 
 def with_alpha(c, a):
@@ -45,7 +52,7 @@ def draw_text(p, rect, s, px, color, bold=False, align=Qt.AlignLeft | Qt.AlignVC
     p.setFont(f)
     p.setPen(QColor(color))
     if elide:
-        s = QFontMetrics(f).elidedText(s, Qt.ElideRight, max(1, int(rect.width())))
+        s = metrics(px, bold).elidedText(s, Qt.ElideRight, max(1, int(rect.width())))
     p.drawText(QRectF(rect), align, s)
 
 

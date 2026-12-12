@@ -16,7 +16,7 @@ class BluetoothView(BaseView):
 
     def __init__(self, hide=()):
         super().__init__()
-        self.hide = [x.lower() for x in hide if x.strip()]
+        self.hide_names = [x.lower() for x in hide if x.strip()]          # (QWidget.hide() 와 이름이 겹치지 않게 다른 이름을 써요)
         self.found = []
         self.note = ""
         self.checked = False
@@ -27,7 +27,7 @@ class BluetoothView(BaseView):
         self.update()
 
     def items(self):
-        hide = self.hide + [str(x).lower() for x in (self.opt("hide") or []) if str(x).strip()]
+        hide = self.hide_names + [str(x).lower() for x in (self.opt("hide") or []) if str(x).strip()]
         return [(d["name"], d.get("battery")) for d in self.found
                 if not any(h in d["name"].lower() for h in hide)]
 

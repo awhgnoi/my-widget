@@ -3,7 +3,7 @@ import os
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QToolTip
 
 import anim as ANIM
@@ -156,17 +156,36 @@ class MusicView(BaseView):
             return title, self.info.get("artist", ""), True
         return "재생 중인 음악 없음", self.info.get("error") or "유튜브 뮤직을 재생하면 표시돼요", False
 
-    def _art(self, p, rect, radius=12):
+    def _art_pixmap(self, size, radius):
+        """앨범 그림을 칸 크기에 맞게 한 번만 줄이고 둥근 모서리까지 잘라서 기억해 둬요.
+        (움직이는 동안 프레임마다 큰 그림을 줄이면 컴퓨터가 많이 일해요. 곡이 바뀌거나 크기가 바뀔 때만 다시 만들어요.)"""
+        dpr = self.k * self.devicePixelRatioF()
+        px = max(1, round(size * dpr))
+        key = (self.art.cacheKey(), px, round(radius * 10))
+        cached = self.__dict__.get("_art_cache")
+        if cached and cached[0] == key:
+            return cached[1]
+        src = self.art.scaled(px, px, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        out = QPixmap(px, px)
+        out.fill(Qt.transparent)
+        q = QPainter(out)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setRenderHint(QPainter.SmoothPixmapTransform)
         clip = QPainterPath()
-        clip.addRoundedRect(rect, radius, radius)
+        clip.addRoundedRect(QRectF(0, 0, px, px), radius * dpr, radius * dpr)
+        q.setClipPath(clip)
+        q.drawPixmap(round((px - src.width()) / 2), round((px - src.height()) / 2), src)
+        q.end()
+        out.setDevicePixelRatio(dpr)
+        self._art_cache = (key, out)
+        return out
+
+    def _art(self, p, rect, radius=12):
         if self.art:
-            p.save()
-            p.setClipPath(clip)
-            sz = rect.width()
-            scaled = self.art.scaled(int(sz * 3), int(sz * 3), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-            p.drawPixmap(rect, scaled, QRectF((scaled.width() - sz * 3) / 2, (scaled.height() - sz * 3) / 2, sz * 3, sz * 3))
-            p.restore()
+            p.drawPixmap(QPointF(rect.x(), rect.y()), self._art_pixmap(rect.width(), radius))
         else:
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, radius, radius)
             p.fillPath(clip, with_alpha(T.accent, 70))
             draw_text(p, rect, "♪", max(14, int(rect.width() * 0.45)), T.accent_text, True, Qt.AlignCenter, elide=False)
 
