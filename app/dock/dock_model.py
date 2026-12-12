@@ -5,6 +5,7 @@
 길이 단위는 '프로토타입 단위'예요 (아이콘 54, 간격 10). 실제 화면에서는 배율(u)을 곱해서 써요."""
 import hashlib
 import os
+import re
 
 IC = 54.0                       # 아이콘 기본 크기
 GAP = 10.0                      # 칸 사이 간격
@@ -17,6 +18,7 @@ STACK_STEP = 6.0                # 창이 여럿일 때 뒤 아이콘이 우상�
 STACK_OP = (1.0, 0.75, 0.5)
 SMALL = 0.6                     # 서랍 안 작은 아이콘 배율
 BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe", "whale.exe", "vivaldi.exe", "opera.exe"}   # 한 프로그램이 '앱 창'을 여러 개 가질 수 있는 것들
+PROXY_EXES = {"chrome_proxy.exe": "chrome.exe", "msedge_proxy.exe": "msedge.exe"}   # 크롬·엣지가 '앱으로 설치'한 바로가기가 부르는 실행 파일 (실제 창은 chrome.exe, msedge.exe 에서 열려요)
 MAX_APPS = 40
 
 
@@ -141,44 +143,73 @@ def exe_name(path):
     return os.path.basename(str(path).replace("\\", "/")).lower()
 
 
+def real_exe(path):
+    """실행 파일 경로를 소문자로. 크롬·엣지의 앱 바로가기용 프록시(chrome_proxy.exe)는 창이 열리는 진짜 브라우저 이름으로 바꿔요."""
+    p = str(path or "").lower()
+    cut = max(p.rfind("\\"), p.rfind("/"))
+    name = p[cut + 1:]
+    return p[:cut + 1] + PROXY_EXES[name] if name in PROXY_EXES else p
+
+
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff"), None)
+_BROWSER_TITLE = re.compile(r"\s[-\u2013\u2014]\s(?:google\s)?chrome(?:\s(?:beta|dev|canary))?$|\s[-\u2013\u2014]\s(?:microsoft\s)?edge$|"
+                            r"\s[-\u2013\u2014]\s(?:brave|vivaldi|opera|whale|chromium)$", re.I)
+
+
+def squash(text):
+    """비교용 글: 소문자로 바꾸고 공백·보이지 않는 글자를 없애요 (예: '네이버 지도' 와 '네이버지도' 가 같아져요)."""
+    return "".join(str(text or "").translate(_INVISIBLE).lower().split())
+
+
+def is_browser_title(title):
+    """보통 브라우저 창의 제목인가: 제목 끝에 ' - Chrome' 같은 브라우저 이름이 붙어요. 앱 창(바로가기로 설치한 앱)은 이게 안 붙어요."""
+    return bool(_BROWSER_TITLE.search(str(title or "").translate(_INVISIBLE).strip()))
+
+
 def is_app_kind(entry, target):
     """크롬 같은 브라우저의 '앱 창' 바로가기인가 (실행 인수에 --app 이 있거나, 창 제목 키워드를 따로 적어 둔 경우)."""
     exe, args = target
-    if exe_name(exe) not in BROWSERS:
+    if exe_name(real_exe(exe)) not in BROWSERS:
         return False
     return "--app" in (args or "").lower() or bool(entry.get("match"))
 
 
 def keywords(entry):
-    kw = [k.lower() for k in entry.get("match") or [] if k]
-    return kw or ([entry["name"].lower()] if entry.get("name") else [])
+    """앱 창 제목에서 찾을 글자들: 따로 적은 match, 없으면 항목 이름. 공백은 무시해서 비교해요."""
+    kw = [squash(k) for k in entry.get("match") or [] if k]
+    kw = [k for k in kw if k]
+    return kw or ([squash(entry["name"])] if entry.get("name") and squash(entry["name"]) else [])
 
 
 def group_windows(entries, windows, targets):
     """entries: 독·서랍 항목들, windows: [{'hwnd','title','exe','z',…}] (앞에 있는 창부터), targets: {id: (실행 파일 경로, 인수)}.
-    돌려주는 값: (by_id = {id: [창…]}, extras = [{'exe', 'windows'}…] — 고정하지 않았지만 열려 있는 프로그램들)."""
+    돌려주는 값: (by_id = {id: [창…]}, extras = [{'exe', 'windows'}…] — 고정하지 않았지만 열려 있는 프로그램들).
+    같은 브라우저 안에서는 '앱 창'(제목 끝에 브라우저 이름이 없는 창)만 앱 항목이 가져가고, 일반 브라우저 창은 일반 브라우저 항목으로 가요."""
     by_id = {e["id"]: [] for e in entries}
     by_path, by_name = {}, {}
     for e in entries:
-        exe = (targets.get(e["id"]) or ("", ""))[0].lower()
+        exe = real_exe((targets.get(e["id"]) or ("", ""))[0])
         if exe:
             by_path.setdefault(exe, []).append(e)
             by_name.setdefault(exe_name(exe), []).append(e)
     extras = {}
     for w in windows:
-        wexe = (w.get("exe") or "").lower()
+        wexe = real_exe(w.get("exe") or "")
         cands = by_path.get(wexe)
         if not cands:
             by = by_name.get(exe_name(wexe)) if wexe else None
-            same = by and len({(targets.get(x["id"]) or ("", ""))[0].lower() for x in by}) == 1
+            same = by and len({real_exe((targets.get(x["id"]) or ("", ""))[0]) for x in by}) == 1
             cands = by if same else None                 # 경로는 달라도 이름이 같고, 그 이름을 가진 프로그램이 한 종류뿐일 때만 (예: 스토어판 메모장)
         picked = None
         if cands:
-            title = (w.get("title") or "").lower()
-            for e in cands:
-                if is_app_kind(e, targets[e["id"]]) and any(k in title for k in keywords(e)):
-                    picked = e
-                    break
+            title = squash(w.get("title"))
+            if not is_browser_title(w.get("title")):
+                best = 0
+                for e in cands:                                 # 제목에 들어 있는 글자가 가장 긴(= 가장 구체적인) 앱 항목이 가져가요 (예: 'YouTube' 보다 'YouTube Music')
+                    if is_app_kind(e, targets[e["id"]]):
+                        n = max((len(k) for k in keywords(e) if k in title), default=0)
+                        if n > best:
+                            picked, best = e, n
             if picked is None:
                 plain = [e for e in cands if not is_app_kind(e, targets[e["id"]])]
                 picked = plain[0] if plain else None
