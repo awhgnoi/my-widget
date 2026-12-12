@@ -1,0 +1,866 @@
+"""독 컨트롤러: 독 창(DockView)과 팝업들을 묶어서 '무엇을 언제 할지' 정해요.
+ - 열린 창을 1초마다 읽어 프로그램별로 묶고(점·겹친 아이콘), 아이콘 위에 마우스를 올리면 이름 → 0.15초 뒤 창 미리보기
+ - 클릭(창으로 이동·실행), 휠 클릭(뒤에서 새로 실행), 오른쪽 클릭 메뉴, 끌어서 순서 바꾸기·서랍·제거, 바탕화면 바로가기 끌어다 놓기
+ - 프로그램이 화면을 꽉 채우면 아래로 내려가고(바닥 가운데에 마우스를 대면 다시 올라와요), 위젯 판이 열려도 내려가요
+윈도우 호출은 dock_win 이 맡고, 모두 실패해도 위젯 전체가 멈추지 않게 try 로 감싸요 (오류는 widget.log 에 남아요)."""
+import functools
+import os
+import threading
+import time
+import traceback
+
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QRect, QRectF, QTimer, Signal
+from PySide6.QtGui import QCursor, QImage, QPixmap
+
+import anim
+import dock_model as M
+import dock_store as S
+import dock_win as W
+import todo_store
+import ui_style as UI
+from appconfig import DEFAULT_CONFIG
+from common import find_shortcut, open_target
+from dock_icons import IconBank
+from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, PreviewPanel, TipLabel
+from dock_view import DockView, DragGhost
+from todo_popup import TodoPopup
+
+DROP_EXT = (".lnk", ".exe", ".bat", ".cmd", ".url")          # 독에 끌어다 놓을 수 있는 파일 (폴더도 가능)
+
+
+def safe(fn):
+    """타이머·마우스 처리에서 오류가 나도 위젯이 멈추지 않게 하고, 같은 오류가 반복돼도 로그는 5초에 한 번만 남겨요."""
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        try:
+            return fn(self, *a, **k)
+        except Exception:                                      # noqa: BLE001
+            now = time.monotonic()
+            if now - self._err_t > 5.0:
+                self._err_t = now
+                print(f"독 오류 ({fn.__name__}):")
+                traceback.print_exc()
+            return None
+    return run
+
+
+class ThumbLoader(QObject):
+    """창 미리보기 사진을 뒤에서 읽어요 (화면이 멈추지 않게). 새로 요청하면 이전 요청은 멈춰요."""
+    ready = Signal(int, QImage)
+
+    def __init__(self):
+        super().__init__()
+        self.gen = 0
+
+    def load(self, hwnds):
+        self.gen += 1
+        gen = self.gen
+        hwnds = list(hwnds)
+
+        def run():
+            for h in hwnds:
+                if gen != self.gen:
+                    return
+                try:
+                    img = W.capture(h)
+                except Exception:                              # noqa: BLE001
+                    img = None
+                if gen != self.gen:
+                    return
+                self.ready.emit(int(h), img if img is not None else QImage())
+        if hwnds:
+            threading.Thread(target=run, daemon=True).start()
+
+
+class DockController(QObject):
+    SHIFT = 70.0                       # 서랍이 열리면 독이 올라가는 정도 (단위)
+
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self._err_t = 0.0
+        self.bank = IconBank()
+        self.dpr, self.ue, self.u_base = 1.0, 1.0, 1.3
+        self.vis, self.vis_target, self.covering = 0.0, False, False
+        self.drawer_t, self.drawer_open, self.drawer_pinned = 0.0, False, False
+        self.last_near = time.monotonic()
+        self.wake_since = None
+        self.drag, self.ext, self.ghost = None, None, None
+        self.in_menu = False
+        self.memo_pop = self.calc_pop = None
+        self._memo_token = self._calc_token = None
+        self.todo_from_dock = False
+        self._was_open = set()
+        self._pending = None
+        self._clock_key = None
+        self._toast = ""
+        self.items = []
+        self.by_id, self.extras, self.run_order, self._sig = {}, {}, [], None
+        loaded = S.load()
+        self.data = loaded if loaded is not None else S.seed(main.cfg, find_shortcut)
+        if loaded is None:
+            S.save(self.data)
+        self.memo_items = todo_store.load(S.MEMO_FILE)
+        self.view = DockView(self)
+        self.tip, self.preview, self.dl, self.drawer = TipLabel(self), PreviewPanel(self), DownloadStrip(self), DrawerPanel(self)
+        self.thumbs = ThumbLoader()
+        self.thumbs.ready.connect(self.on_thumb)
+        self.vis_anim = anim.Anim(parent=self)
+        self.vis_anim.valueChanged.connect(self._set_vis)
+        self.vis_anim.finished.connect(self._vis_done)
+        self.drawer_anim = anim.Anim(parent=self)
+        self.drawer_anim.valueChanged.connect(self._set_drawer_t)
+        self.hover_t = QTimer(self, singleShot=True)
+        self.hover_t.timeout.connect(self._hover_fire)
+        self.leave_t = QTimer(self, singleShot=True, interval=140)
+        self.leave_t.timeout.connect(self._leave_fire)
+        self.timers = []
+        for ms, fn in ((100, self.poll), (1000, self.regroup), (250, self.state)):
+            t = QTimer(self, interval=ms)
+            t.timeout.connect(fn)
+            t.start()
+            self.timers.append(t)
+        self.apply_config()
+        self.regroup()
+        self.view.set_now(__import__("datetime").datetime.now())
+        self.set_visible(True)
+
+    # ───────────── 설정·크기·자리 ─────────────
+    @property
+    def fps(self):
+        return anim.FPS
+
+    def conf(self):
+        c = dict(DEFAULT_CONFIG["dock"])
+        c.update(self.main.cfg.get("dock") or {})
+        return c
+
+    def screen_rect(self):
+        return self.main.geo.screen.availableGeometry()
+
+    def apply_config(self):
+        """설정(크기·겹침 수 등)이나 모니터·배율이 바뀌었을 때."""
+        c = self.conf()
+        self.dpr = max(1.0, float(self.main.geo.screen.devicePixelRatio()))
+        self.u_base = 1.3 * float(self.main.geo.scale) * float(c["size_pct"]) / 100.0
+        self.view.stack_max = int(c["stack_max"])
+        self.bank.clear()
+        self.relayout()
+        self.view.update()
+
+    def relayout(self):
+        v = self.view
+        k = M.fit_scale(M.max_width(v.n_pinned, v.n_run, self.u_base), self.screen_rect().width())
+        ue = self.u_base * k
+        if abs(ue - self.ue) > 1e-4:
+            self.ue = ue
+            v.set_unit(ue)
+        w, h = v.window_size()
+        if (v.width(), v.height()) != (w, h):
+            v.resize(w, h)
+        self.place()
+
+    def place(self):
+        scr = self.screen_rect()
+        v = self.view
+        w, h = v.width(), v.height()
+        shift = round(self.drawer_t * self.SHIFT * self.ue)
+        x = scr.left() + (scr.width() - w) // 2
+        y = scr.bottom() + 1 - h - shift + round((1.0 - self.vis) * h * 0.85)
+        v.move(x, y)
+
+    def _tile_global(self, name):
+        return self.view.global_rect(self.view.tile_rect(name))
+
+    def _icon_anchor(self, key):
+        """아이콘이 확대되기 전 자리에서 위로 조금 올린 화면 사각형 (이름표·미리보기를 띄울 기준)."""
+        v = self.view
+        Lb = v.layout_base()
+        x0, ue = v.origin_x(Lb), self.ue
+        for i, it in enumerate(v.items):
+            if it["key"] == key:
+                x, s = Lb["icons"][i]
+                r = QRectF(x0 + x, v.pill_y() + M.PAD * ue, s, s).adjusted(0, -30 * ue, 0, 0)
+                return v.global_rect(r)
+        return v.global_rect(v.icon_rect(key))
+
+    # ───────────── 보이기·숨기기 ─────────────
+    def set_visible(self, want, ms=None):
+        if want == self.vis_target and (self.vis_anim.isRunning() or (want and self.vis >= 1.0) or (not want and self.vis <= 0.0)):
+            return
+        self.vis_target = bool(want)
+        self.vis_anim.stop()
+        self.vis_anim.setStartValue(self.vis)
+        self.vis_anim.setEndValue(1.0 if want else 0.0)
+        self.vis_anim.setDuration(ms if ms is not None else (260 if want else 200))
+        self.vis_anim.setEasingCurve(QEasingCurve(QEasingCurve.OutCubic if want else QEasingCurve.InCubic))
+        if want:
+            if not self.view.isVisible():
+                self.view.show()
+            self.view.raise_()
+        else:
+            self.close_editors()
+            self.close_popups(force_drawer=True)
+        self.vis_anim.start()
+
+    def _set_vis(self, v):
+        self.vis = float(v)
+        self.place()
+
+    def _vis_done(self):
+        if not self.vis_target and self.vis <= 0.001:
+            self.view.hide()
+
+    def _set_drawer_t(self, v):
+        self.drawer_t = float(v)
+        self.place()
+
+    def _in_wake(self, pos):
+        sg = self.main.geo.screen.geometry()
+        s = float(self.main.geo.scale)
+        w = max(200, round(900 * s))
+        return QRect(sg.center().x() - w // 2, sg.bottom() - 11, w, 12).contains(pos)
+
+    def _near(self, pos):
+        """마우스가 독·팝업 위에 있거나, 독을 쓰는 중인가 (그동안은 자동으로 숨지 않아요)."""
+        if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop:
+            return True
+        if self.todo_from_dock and self.main.todo_pop is not None:
+            return True
+        v = self.view
+        if v.isVisible() and QRect(v.geometry()).contains(pos):
+            m = v.mask()
+            if m.isEmpty() or m.contains(v.mapFromGlobal(pos)):
+                return True
+        return any(p.isVisible() and p.rect_global().contains(pos) for p in (self.tip, self.preview, self.dl, self.drawer))
+
+    @safe
+    def poll(self):
+        now = time.monotonic()
+        pos = QCursor.pos()
+        near = self._near(pos)
+        if near:
+            self.last_near = now
+        c = self.conf()
+        can_hide = bool(c["autohide"]) or self.covering
+        want = self.vis_target
+        if not can_hide:
+            want = True
+        elif self.main.shown:
+            want = False                                       # 위젯 판이 열려 있는 동안은 내려가 있어요
+        elif self.vis_target:
+            if not near and now - self.last_near >= float(c["hide_sec"]):
+                want = False
+        elif self._in_wake(pos):
+            if self.wake_since is None:
+                self.wake_since = now
+            if now - self.wake_since >= 0.12:
+                want, self.last_near = True, now
+        else:
+            self.wake_since = None
+        if want != self.vis_target:
+            self.wake_since = None
+            self.set_visible(want)
+        if not near and not self.drag and self.view.press is None and self.view.hover is not None and self.vis_target:
+            self.view._set_hover(None)
+
+    @safe
+    def state(self):
+        """앞에 있는 창이 화면을 꽉 채웠는지 (그러면 독은 내려갈 수 있는 상태)."""
+        cov = W.fg_covering(int(self.view.winId()) if self.view.isVisible() else 0)
+        if cov != self.covering:
+            self.covering = cov
+            if cov:
+                self.last_near = time.monotonic() - 999.0     # 마우스가 독 위에 있지 않으면 바로 내려가요
+
+    def tick(self, now):
+        """위젯의 1초 타이머에서 불러요: 시계 칸은 분이 바뀔 때만 다시 그려요."""
+        key = (now.day, now.hour, now.minute)
+        if key != self._clock_key:
+            self._clock_key = key
+            self.view.set_now(now)
+
+    # ───────────── 열린 창 읽기·묶기 ─────────────
+    @safe
+    def regroup(self, force=False):
+        """열린 창을 다시 읽어 독 항목에 묶어요. force=True 면 묶음이 같아도 독을 다시 그려요 (고정·제거 직후)."""
+        wins = W.list_windows()
+        entries = self.data.apps + self.data.drawer
+        targets = {e["id"]: W.target_of(e) for e in entries}
+        by_id, extras_list = M.group_windows(entries, wins, targets)
+        extras = {}
+        for ex in extras_list:
+            if M.exe_name(ex["exe"]) not in W.IGNORE_EXES:
+                extras["x:" + ex["exe"]] = ex
+        running = [e["id"] for e in self.data.drawer if by_id.get(e["id"])] + list(extras)
+        self.run_order = [k for k in self.run_order if k in running] + [k for k in running if k not in self.run_order]
+        sig = (tuple((k, tuple(w["hwnd"] for w in v)) for k, v in sorted(by_id.items())),
+               tuple((k, tuple(w["hwnd"] for w in v["windows"])) for k, v in sorted(extras.items())),
+               tuple(self.run_order), tuple(w["minimized"] for w in wins))
+        self.by_id, self.extras = by_id, extras
+        if force or sig != self._sig:
+            self._sig = sig
+            self.push()
+        if self.preview.on:
+            self.refresh_preview()
+
+    def _wins_of(self, key):
+        if key in self.by_id:
+            return self.by_id[key]
+        ex = self.extras.get(key)
+        return ex["windows"] if ex else []
+
+    def _item_for(self, key):
+        e = self.data.find(key)
+        if e is not None:
+            return {"key": key, "name": e["name"], "path": e["path"], "n": len(self.by_id.get(key, [])), "dim": False, "entry": e}
+        ex = self.extras.get(key)
+        if ex is not None:
+            return {"key": key, "name": M.default_name(ex["exe"]), "path": ex["exe"], "n": len(ex["windows"]), "dim": False, "entry": None}
+        return None
+
+    def _placeholder(self, e):
+        return {"key": e["id"], "name": e["name"], "path": e["path"], "n": 0, "dim": True, "entry": e}
+
+    def build_items(self):
+        skip = self.drag["id"] if self.drag else None
+        pinned = [self._item_for(e["id"]) for e in self.data.apps if e["id"] != skip]
+        pinned = [it for it in pinned if it]
+        if self.drag and self.drag["slot"] is not None:
+            pinned.insert(min(self.drag["slot"], len(pinned)), self._placeholder(self.drag["entry"]))
+        elif self.ext and self.ext["slot"] is not None:
+            for j, e in enumerate(self.ext["entries"]):
+                pinned.insert(min(self.ext["slot"] + j, len(pinned)), self._placeholder(e))
+        run = [self._item_for(k) for k in self.run_order if k != skip]
+        return pinned + [it for it in run if it], len(pinned)
+
+    def push(self):
+        self.items, n_pinned = self.build_items()
+        self.view.set_items(self.items, n_pinned)
+        self.relayout()
+
+    def _lookup(self, key):
+        return next((it for it in self.items if it["key"] == key), None)
+
+    def on_thumb(self, hwnd, img):
+        if self.preview.on and not img.isNull():
+            self.preview.set_thumb(hwnd, QPixmap.fromImage(img))
+
+    # ───────────── 마우스를 올렸을 때 (이름표·미리보기·다운로드·서랍) ─────────────
+    def view_pressed(self):
+        """독을 누를 때마다: 떠 있던 메모·계산기·할 일 팝업은 닫아요 (독 창은 포커스를 받지 않아서 저절로 안 닫혀요)."""
+        self._was_open = set()
+        if self.memo_pop is not None:
+            self._was_open.add("memo")
+        if self.calc_pop is not None:
+            self._was_open.add("calc")
+        if self.todo_from_dock and self.main.todo_pop is not None:
+            self._was_open.add("clock")
+        self.close_editors()
+
+    def close_editors(self):
+        pop, self.memo_pop, self._memo_token = self.memo_pop, None, None
+        if pop is not None:
+            pop.close_now()
+        pop, self.calc_pop, self._calc_token = self.calc_pop, None, None
+        if pop is not None:
+            pop.close_now()
+        if self.todo_from_dock and self.main.todo_pop is not None:
+            self.main.todo_pop.close_now()
+
+    def dock_enter(self):
+        self.leave_t.stop()
+        self.last_near = time.monotonic()
+
+    def dock_leave(self):
+        if not self.drag:
+            self.leave_t.start()
+
+    def popup_enter(self, _pop):
+        self.leave_t.stop()
+        self.last_near = time.monotonic()
+
+    def popup_leave(self, _pop):
+        if not self.drag:
+            self.leave_t.start()
+
+    @safe
+    def _leave_fire(self):
+        if self.drag or self.view.press is not None or self.in_menu:
+            return
+        if self._near(QCursor.pos()):
+            return
+        if self.view.hover is not None:
+            self.view._set_hover(None)
+        self.close_popups()
+
+    def close_popups(self, force_drawer=False):
+        self.hover_t.stop()
+        self.leave_t.stop()
+        self._pending = None
+        self.thumbs.gen += 1
+        for p in (self.tip, self.preview, self.dl):
+            if p.on:
+                p.disappear(80)
+        if self.drawer_open and (force_drawer or not self.drawer_pinned) and not self.drag:
+            self.close_drawer()
+
+    def _schedule(self, what, ms):
+        self._pending = what
+        self.hover_t.start(max(0, int(ms)))
+
+    @safe
+    def _hover_fire(self):
+        what, self._pending = self._pending, None
+        h = self.view.hover
+        if not what or h is None or self.drag:
+            return
+        if what[0] == "preview" and h == ("icon", what[1]):
+            it = self._lookup(what[1])
+            if it and self._wins_of(it["key"]):
+                self._show_preview(it)
+        elif what[0] == "dl" and h == ("tile", "dl"):
+            self._show_dl()
+
+    @safe
+    def hover_changed(self, old, new):
+        self.hover_t.stop()
+        self._pending = None
+        if self.drag:
+            return
+        if new is not None:
+            self.leave_t.stop()
+        kind = new[0] if new else None
+        ms = int(self.conf()["preview_ms"])
+        if kind == "icon":
+            it = self._lookup(new[1])
+            if it is None:
+                return
+            if self.dl.on:
+                self.dl.disappear(60)
+            wins = self._wins_of(it["key"])
+            if self.preview.on and wins:                         # 이미 미리보기가 떠 있으면 바로 옆 아이콘 것으로 바꿔요
+                self._show_preview(it)
+            else:
+                if self.preview.on:
+                    self.preview.disappear(60)
+                self._show_tip(it)
+                if wins:
+                    self._schedule(("preview", it["key"]), ms)
+        elif kind == "tile" and new[1] == "dl":
+            self.tip.disappear(40)
+            if self.preview.on:
+                self.preview.disappear(60)
+            if self.dl.on:
+                self._show_dl()
+            else:
+                self._schedule(("dl", None), ms)
+        elif kind == "tab":
+            for p in (self.tip, self.preview, self.dl):
+                if p.on:
+                    p.disappear(60)
+            self.open_drawer()
+        elif new is None:
+            self.leave_t.start()
+        else:
+            for p in (self.tip, self.preview, self.dl):
+                if p.on:
+                    p.disappear(60)
+
+    def _show_tip(self, it):
+        self.tip.show_text(it["name"], self._icon_anchor(it["key"]), 6)
+
+    def _show_preview(self, it):
+        wins = self._wins_of(it["key"])
+        if not wins:
+            return
+        self.tip.disappear(40)
+        self.preview.show_windows(it["key"], it["name"], it["path"], wins, self._icon_anchor(it["key"]))
+        self.thumbs.load([w["hwnd"] for w in wins if not w["minimized"]])
+
+    def refresh_preview(self):
+        """미리보기가 떠 있는 동안 창이 늘거나 줄거나 제목이 바뀌면 고쳐 그려요."""
+        key = self.preview.key
+        wins = self._wins_of(key) if key else []
+        if not wins:
+            self.preview.disappear(80)
+            return
+        old = [w["hwnd"] for w in self.preview.wins]
+        if old == [w["hwnd"] for w in wins]:
+            self.preview.wins = list(wins)
+            self.preview.update()
+        else:
+            it = self._lookup(key)
+            if it:
+                self._show_preview(it)
+
+    def _show_dl(self):
+        files = W.recent_files(W.downloads_dir(), int(self.conf()["downloads"]))
+        self.dl.show_files(files, self._tile_global("dl"))
+
+    def toast(self, text, ms=1700):
+        v = self.view
+        anchor = v.global_rect(v.pill_rect())
+        self._toast = text
+        self.tip.show_text(text, anchor, 10)
+        QTimer.singleShot(ms, lambda: self.tip.disappear(120) if self._toast == text else None)
+
+    # ───────────── 서랍 ─────────────
+    def open_drawer(self):
+        if self.drawer_open:
+            return
+        self.drawer_open = True
+        self.drawer_anim.stop()
+        self.drawer_anim.setStartValue(self.drawer_t)
+        self.drawer_anim.setEndValue(1.0)
+        self.drawer_anim.setDuration(170)
+        self.drawer_anim.setEasingCurve(QEasingCurve(QEasingCurve.OutCubic))
+        self.drawer_anim.start()
+        self.show_drawer_panel()
+
+    def show_drawer_panel(self):
+        scr, ue = self.screen_rect(), self.ue
+        bottom = scr.bottom() + 1 - round(self.SHIFT * ue)           # 독 창이 다 올라갔을 때의 아래 끝
+        self.drawer.show_entries(self.data.drawer, scr.center().x(), bottom - round(6 * ue))
+
+    def close_drawer(self):
+        self.drawer_open = False
+        self.drawer.disappear(100)
+        self.drawer_anim.stop()
+        self.drawer_anim.setStartValue(self.drawer_t)
+        self.drawer_anim.setEndValue(0.0)
+        self.drawer_anim.setDuration(150)
+        self.drawer_anim.setEasingCurve(QEasingCurve(QEasingCurve.OutCubic))
+        self.drawer_anim.start()
+
+    def toggle_drawer_pin(self):
+        self.drawer_pinned = not self.drawer_pinned
+        if self.drawer_pinned:
+            self.open_drawer()
+        elif not self._near(QCursor.pos()):
+            self.close_drawer()
+
+    # ───────────── 클릭 ─────────────
+    @safe
+    def clicked(self, hit, button):
+        kind, name = hit
+        self.close_popups()
+        if kind == "icon":
+            it = self._lookup(name)
+            if it is None:
+                return
+            if button == "middle":
+                self.launch_item(it, background=True)
+            else:
+                self.click_item(it)
+        elif kind == "tile" and button == "left":
+            {"dl": self.open_downloads, "memo": self.toggle_memo, "calc": self.toggle_calc, "clock": self.open_clock_todo}[name]()
+        elif kind == "tab" and button == "left":
+            self.toggle_drawer_pin()
+
+    def click_item(self, it):
+        act, hwnd = M.click_action(self._wins_of(it["key"]), W.foreground_hwnd())
+        if act == "launch":
+            self.launch_item(it)
+        elif act == "activate":
+            W.activate(hwnd)
+
+    def launch_item(self, it, background=False):
+        e = it.get("entry")
+        path, args = (e["path"], e.get("args", "")) if e else (it["path"], "")
+        if not W.shell_launch(path, args, background=background):
+            self.toast(f"실행하지 못했어요: {it['name']}")
+        QTimer.singleShot(1500, self.regroup)
+
+    def launch_entry(self, e):
+        if not W.shell_launch(e["path"], e.get("args", "")):
+            self.toast(f"실행하지 못했어요: {e['name']}")
+        QTimer.singleShot(1500, self.regroup)
+        self.close_popups()
+
+    def open_downloads(self):
+        open_target(W.downloads_dir())
+
+    def open_download(self, path):
+        self.dl.disappear(60)
+        open_target(path)
+
+    def open_clock_todo(self):
+        if "clock" in self._was_open:
+            return
+        self.todo_from_dock = True
+        self.main.open_todo_at(self._tile_global("clock").toRect(), False, above=True)
+
+    def toggle_memo(self):
+        if "memo" in self._was_open:
+            return
+        token = object()
+        self._memo_token = token
+        self.memo_pop = TodoPopup(self.main, self._tile_global("memo").toRect(), self.memo_items, self._memo_changed, False,
+                                  on_closed=lambda: self._editor_closed("memo", token), title="메모", timed=False, bullet="dot", place="above")
+
+    def _memo_changed(self):
+        todo_store.save(self.memo_items, S.MEMO_FILE)
+
+    def toggle_calc(self):
+        if "calc" in self._was_open:
+            return
+        token = object()
+        self._calc_token = token
+        self.calc_pop = CalcPopup(self, self._tile_global("calc"), on_closed=lambda: self._editor_closed("calc", token))
+
+    def _editor_closed(self, which, token):
+        if which == "memo" and token is self._memo_token:
+            self.memo_pop, self._memo_token = None, None
+        elif which == "calc" and token is self._calc_token:
+            self.calc_pop, self._calc_token = None, None
+
+    def preview_pick(self, hwnd):
+        W.activate(hwnd)
+        self.preview.disappear(60)
+
+    def preview_close(self, hwnd):
+        W.close_window(hwnd)
+        QTimer.singleShot(450, self.regroup)
+
+    # ───────────── 오른쪽 클릭 메뉴 ─────────────
+    def _run_menu(self, acts, gpos):
+        from controller import LeftOnlyMenu
+        m = LeftOnlyMenu()
+        UI.style_menu(m)
+        for a in acts:
+            if a is None:
+                m.addSeparator()
+            else:
+                m.addAction(a[0], a[1])
+        self.in_menu = True
+        self.main.menu_open = True
+        try:
+            m.exec(QPoint(int(gpos.x()), int(gpos.y())))
+        finally:
+            self.in_menu = False
+            self.main.menu_open = False
+            self.last_near = time.monotonic()
+
+    @safe
+    def context(self, hit, gpos):
+        self.close_popups()
+        kind = hit[0] if hit else None
+        acts = []
+        if kind == "icon":
+            it = self._lookup(hit[1])
+            if it is None:
+                return
+            wins = self._wins_of(it["key"])
+            e = it.get("entry")
+            acts.append(("새 창 열기", lambda: self.launch_item(it)))
+            if wins:
+                acts.append(("창 모두 닫기", lambda: self.close_all(wins)))
+            acts.append(None)
+            if e is not None and self.data.where(e["id"]) == "dock":
+                acts.append(("독에서 제거", lambda: self.remove_entry(e["id"])))
+            else:
+                acts.append(("독에 고정", lambda: self.pin_item(it)))
+        elif kind == "tile" and hit[1] == "dl":
+            acts.append(("다운로드 폴더 열기", self.open_downloads))
+            acts.append(None)
+            acts.append(("독 끄기", self.turn_off))
+        elif kind == "tile" and hit[1] == "clock":
+            acts.append(("할 일 열기", self.open_clock_todo))
+            acts.append(None)
+            acts.append(("독 끄기", self.turn_off))
+        else:
+            acts.append(("독 끄기", self.turn_off))
+        self._run_menu(acts, gpos)
+
+    def drawer_context(self, e, gpos):
+        acts = [("열기", lambda: self.launch_entry(e)), ("독으로 옮기기", lambda: self.drawer_to_dock(e["id"])), None,
+                ("목록에서 제거", lambda: self.remove_entry(e["id"]))]
+        self._run_menu(acts, gpos)
+
+    def close_all(self, wins):
+        for w in wins:
+            W.close_window(w["hwnd"])
+        QTimer.singleShot(450, self.regroup)
+
+    def turn_off(self):
+        cfg = dict(self.main.cfg)
+        cfg["dock"] = dict(cfg.get("dock") or {}, on=False)
+        QTimer.singleShot(0, lambda: self.main.apply_config(cfg))
+
+    def _changed(self):
+        S.save(self.data)
+        self.main.backup_soon()
+        self.regroup(force=True)                              # 고정·제거로 '열려 있는 것' 묶음이 바뀌니 바로 다시 읽어요
+        if self.drawer.on:
+            self.show_drawer_panel()
+
+    def remove_entry(self, key):
+        if self.data.remove(key):
+            self.bank.forget(key)
+            self._changed()
+            self.toast("독에서 제거됨")
+
+    def pin_item(self, it):
+        e = it.get("entry")
+        if e is not None:
+            ok = self.data.move(e["id"], len(self.data.apps))
+        else:
+            ok = self.data.add({"name": it["name"], "path": it["path"]}, len(self.data.apps))
+        if ok:
+            self._changed()
+        else:
+            self.toast("더 이상 넣을 수 없어요")
+
+    def drawer_to_dock(self, key):
+        if self.data.move(key, len(self.data.apps)):
+            self._changed()
+
+    # ───────────── 끌기 (순서 바꾸기·서랍·제거) ─────────────
+    def drag_begin(self, key, gp):
+        e = self.data.find(key)
+        if e is None:
+            return False
+        return self.drag_begin_entry(e, self.data.where(key) or "dock", gp)
+
+    def drag_begin_entry(self, e, src, gp):
+        if self.drag:
+            return False
+        self.close_popups()
+        px = max(16, round(M.IC * self.ue * 1.2 * self.dpr))
+        self.ghost = DragGhost(self.bank.big(e["id"], e["name"], e["path"], px), M.IC * self.ue)
+        self.drag = {"id": e["id"], "entry": e, "src": src, "slot": None, "over_drawer": False, "removing": False}
+        self.drag_move(gp)
+        return True
+
+    def _slot_at(self, gx):
+        """x(화면 좌표)에서 놓으면 들어갈 독 안의 자리 번호 (끌고 있는 칸·끌어다 놓는 칸의 빈자리는 세지 않아요)."""
+        v = self.view
+        Lb = v.layout_base()
+        x0 = v.origin_x(Lb)
+        lx = v.mapFromGlobal(QPoint(int(gx), 0)).x()
+        xs = []
+        for i, it in enumerate(v.items[:v.n_pinned]):
+            if it.get("dim"):
+                continue
+            x, s = Lb["icons"][i]
+            xs.append(x0 + x + s / 2)
+        return M.drop_index(xs, lx)
+
+    @safe
+    def drag_move(self, gp):
+        d = self.drag
+        if not d:
+            return
+        p = gp.toPoint() if hasattr(gp, "toPoint") else gp
+        self.ghost.place(p)
+        v, ue = self.view, self.ue
+        zone = QRect(v.geometry()).adjusted(-round(30 * ue), -round(30 * ue), round(30 * ue), 0)
+        tab = v.global_rect(v.tab_rect()).toRect().adjusted(-round(8 * ue), -round(4 * ue), round(8 * ue), round(6 * ue))
+        over_panel = self.drawer.isVisible() and self.drawer.rect_global().contains(p)
+        over = tab.contains(p) or over_panel
+        if over and not self.drawer_open:
+            self.open_drawer()
+        d["over_drawer"] = over
+        d["removing"] = not zone.contains(p) and not over
+        self.ghost.set_removing(d["removing"])
+        if self.drawer.drag_over != over:
+            self.drawer.drag_over = over
+            self.drawer.update()
+        slot = self._slot_at(p.x()) if zone.contains(p) and not over else None
+        if slot != d["slot"]:
+            d["slot"] = slot
+            self.push()
+
+    @safe
+    def drag_end(self, gp):
+        d, self.drag = self.drag, None
+        g, self.ghost = self.ghost, None
+        if g is not None:
+            g.hide()
+            g.deleteLater()
+        self.drawer.drag_over = False
+        self.last_near = time.monotonic()
+        if not d:
+            return
+        e, changed = d["entry"], False
+        if d["over_drawer"]:
+            changed = self.data.to_drawer(e["id"])
+        elif d["removing"]:
+            changed = self.data.remove(e["id"])
+            if changed:
+                self.bank.forget(e["id"])
+                self.toast("독에서 제거됨")
+        elif d["slot"] is not None:
+            changed = self.data.move(e["id"], d["slot"])
+        if changed:
+            self._changed()
+        else:
+            self.push()
+        if self.drawer.on:
+            self.show_drawer_panel()
+        if not self.drawer_pinned and self.drawer_open and not self._near(QCursor.pos()):
+            self.close_drawer()
+
+    # ───────────── 바탕화면 바로가기를 끌어다 놓기 ─────────────
+    @staticmethod
+    def _droppable(p):
+        return bool(p) and (os.path.isdir(p) or p.lower().endswith(DROP_EXT))
+
+    def accepts_paths(self, paths):
+        return any(self._droppable(p) for p in paths)
+
+    def _entries_of(self, paths):
+        out = []
+        for p in paths:
+            if self._droppable(p):
+                e = M.clean_entry({"name": M.default_name(p), "path": p})
+                if e and e["id"] not in [x["id"] for x in out]:
+                    out.append(e)
+        return out
+
+    @safe
+    def ext_drag(self, paths, gp):
+        ents = [e for e in self._entries_of(paths) if self.data.where(e["id"]) != "dock"]
+        if not ents:
+            return
+        slot = self._slot_at(gp.x() if hasattr(gp, "x") else gp)
+        ids = [e["id"] for e in ents]
+        if self.ext is None or self.ext["slot"] != slot or self.ext["ids"] != ids:
+            self.ext = {"entries": ents, "ids": ids, "slot": slot}
+            self.push()
+
+    def ext_drag_leave(self):
+        if self.ext is not None:
+            self.ext = None
+            self.push()
+
+    @safe
+    def ext_drop(self, paths, gp):
+        slot = self.ext["slot"] if self.ext else len(self.data.apps)
+        self.ext = None
+        added = 0
+        for e in self._entries_of(paths):
+            if self.data.add(e, slot + added):
+                added += 1
+        if added:
+            self._changed()
+            self.toast("독에 추가됨")
+        else:
+            self.push()
+
+    # ───────────── 끝내기 ─────────────
+    def shutdown(self):
+        for t in self.timers + [self.hover_t, self.leave_t]:
+            t.stop()
+        self.vis_anim.stop()
+        self.drawer_anim.stop()
+        self.thumbs.gen += 1
+        self.close_editors()
+        if self.ghost is not None:
+            self.ghost.hide()
+            self.ghost.deleteLater()
+            self.ghost = None
+        for w in (self.tip, self.preview, self.dl, self.drawer, self.view):
+            w.hide()
+            w.deleteLater()

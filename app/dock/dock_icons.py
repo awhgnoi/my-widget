@@ -1,0 +1,85 @@
+"""독 아이콘 그림 보관소: 프로그램 아이콘을 한 번만 읽어 크게 만들어 두고, 크기를 바꿔 그릴 때 그걸 줄여서 써요.
+아이콘을 못 찾으면 이름의 첫 글자를 넣은 둥근 칸을 대신 그려요."""
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
+
+from common import make_font, resolve_icon
+
+_PALETTE = ["#5b8def", "#f59e0b", "#8b5cf6", "#10b981", "#ef4444", "#0ea5e9", "#d946ef", "#64748b"]
+
+
+def _hash_color(text):
+    n = sum(ord(c) * (i + 1) for i, c in enumerate(text or "?"))
+    return QColor(_PALETTE[n % len(_PALETTE)])
+
+
+def letter_pixmap(name, px):
+    """아이콘이 없을 때: 이름 첫 글자가 들어간 둥근 칸."""
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    c = _hash_color(name)
+    g = QLinearGradient(0, 0, 0, px)
+    g.setColorAt(0, c.lighter(125))
+    g.setColorAt(1, c.darker(115))
+    p.setPen(Qt.NoPen)
+    p.setBrush(g)
+    inset = px * 0.08
+    p.drawRoundedRect(QRectF(inset, inset, px - 2 * inset, px - 2 * inset), px * 0.22, px * 0.22)
+    p.setPen(QColor("white"))
+    f = QFont(make_font(max(8, round(px * 0.46)), True))
+    p.setFont(f)
+    p.drawText(QRectF(0, 0, px, px), Qt.AlignCenter, (name or "?")[:1].upper())
+    p.end()
+    return pm
+
+
+class IconBank:
+    def __init__(self):
+        self._big = {}                    # 키 → (큰 그림, 만든 크기)
+        self._dim = {}
+
+    def clear(self):
+        self._big.clear()
+        self._dim.clear()
+
+    def forget(self, key):
+        self._big.pop(key, None)
+        self._dim.pop(key, None)
+
+    def big(self, key, name, path, px):
+        """px(실제 화소) 크기의 그림. 한 번 만든 것은 같은 크기면 다시 만들지 않아요."""
+        px = max(16, int(px))
+        hit = self._big.get(key)
+        if hit and hit[1] >= px:
+            return hit[0]
+        pm = None
+        try:
+            ic = resolve_icon({"name": name, "path": path}) if path else None
+            if ic is not None:
+                pm = ic.pixmap(QSize(px, px))
+                if pm.isNull():
+                    pm = None
+        except Exception as exc:          # noqa: BLE001
+            print("독 아이콘 읽기 실패:", name, exc)
+            pm = None
+        if pm is None:
+            pm = letter_pixmap(name, px)
+        self._big[key] = (pm, px)
+        self._dim.pop(key, None)
+        return pm
+
+    def dim(self, key, name, path, px):
+        """뒤에 겹쳐 놓을 어두운 그림 (밝기 약 78%)."""
+        pm = self.big(key, name, path, px)
+        hit = self._dim.get(key)
+        if hit is not None and hit[1] is pm:
+            return hit[0]
+        out = QPixmap(pm)
+        p = QPainter(out)
+        p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        p.fillRect(out.rect(), QColor(0, 0, 0, 56))
+        p.end()
+        self._dim[key] = (out, pm)
+        return out
