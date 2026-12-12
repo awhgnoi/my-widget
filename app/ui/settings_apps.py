@@ -304,8 +304,11 @@ class AppsTab(QWidget):
     def add_search(self):
         self.sync_order()
         d = ShortcutPicker(self, self.existing_paths())
-        if d.exec() and d.picked:
-            self.add_items(d.picked)
+        ok = d.exec()
+        picked = d.picked
+        d.deleteLater()                                   # 부모(설정창)가 닫힐 때까지 남지 않게 바로 지워요
+        if ok and picked:
+            self.add_items(picked)
 
     def add_file(self):
         self.sync_order()

@@ -2,7 +2,7 @@
  - 화면 위쪽 가운데(가로 50% 구간): 시계만
  - 화면 오른쪽 아래 모서리: 배터리만
 평소에는 숨어 있고, 마우스가 벗어나면 잠시 뒤 사라져요. 안의 내용은 위젯의 박스(Card)를 그대로 써요."""
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt
 from PySide6.QtWidgets import QWidget
 
 from setwindow import paint_shadow

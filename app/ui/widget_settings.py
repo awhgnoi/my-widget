@@ -2,7 +2,6 @@
 설정 항목 목록(SCHEMA)만 고치면 창이 자동으로 만들어져요."""
 import re
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QDoubleSpinBox,
                                QVBoxLayout, QWidget)
 

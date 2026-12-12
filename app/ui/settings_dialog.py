@@ -224,11 +224,11 @@ class SettingsDialog(BackWhenInactive, QDialog):
 
         lay.addWidget(UI.title("나타나는 방식"))
         f2 = UI.left_form()
-        self.pos = QComboBox()
-        self.pos.addItem("항상 1페이지부터", "first")
-        self.pos.addItem("마지막에 보던 페이지 기억", "remember")
-        self.pos.setCurrentIndex(0 if c["page_on_show"] == "first" else 1)
-        f2.addRow("나타날 때 페이지", self.pos)
+        self.page_pos = QComboBox()
+        self.page_pos.addItem("항상 1페이지부터", "first")
+        self.page_pos.addItem("마지막에 보던 페이지 기억", "remember")
+        self.page_pos.setCurrentIndex(0 if c["page_on_show"] == "first" else 1)
+        f2.addRow("나타날 때 페이지", self.page_pos)
         lay.addLayout(f2)
         lay.addWidget(hline())
 
@@ -694,7 +694,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["accent"] = (self.accent_pick.value() or "auto") if mode == "custom" else mode
         c["panel_background"], c["shadow"] = self.sw_panel.isChecked(), self.sw_shadow.isChecked()
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
-        c["page_on_show"] = self.pos.currentData()
+        c["page_on_show"] = self.page_pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
         c["hover"] = self.hv_conf()
         c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}

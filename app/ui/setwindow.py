@@ -57,6 +57,7 @@ class SetWindow(QWidget):
         self._pp = 0.0
         self.last_wheel = 0.0
         self.pill_hot = False
+        self._bg, self._bg_key = None, None      # 그림자·배경 판 그림을 한 번 그려 두고 다시 써요 (시계 숫자가 움직일 때마다 처음부터 다시 그리지 않게)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -175,6 +176,7 @@ class SetWindow(QWidget):
         return [(card.geometry(), 24 * k) for card in self.cards[p].values()]
 
     def layout_cards(self):
+        self._bg = None                                     # 박스 자리·페이지 위치가 바뀌면 배경도 다시 그려요
         geo = self.ctl.geo
         k = geo.scale
         ex = max(self.sh, 3)
@@ -243,8 +245,26 @@ class SetWindow(QWidget):
         p.drawPath(inner)
 
     def paintEvent(self, _):
+        key = (self.width(), self.height(), self.devicePixelRatioF(), T.dark, T.accent.rgba(), self.pill_hot)   # 테마 색은 (다크 여부, 강조색)으로 정해져요
+        if self._bg is None or self._bg_key != key:
+            dpr = self.devicePixelRatioF()
+            pm = QPixmap(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.Antialiasing)
+            self._paint_bg(q)
+            q.end()
+            self._bg, self._bg_key = pm, key
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.drawPixmap(0, 0, self._bg)
+
+    def hideEvent(self, e):
+        self._bg = None                                     # 숨겨 있는 동안은 그림을 들고 있지 않아요 (메모리)
+        super().hideEvent(e)
+
+    def _paint_bg(self, p):
+        """그림자 · 우윳빛 판 · 유리 테두리 · 페이지 점 · 전환 버튼 (움직이지 않는 바탕 전체)."""
         geo = self.ctl.geo
         k = geo.scale
         strength = T.shadow / 255.0 * 0.75                      # 가장자리에서 가장 진한 정도 (어두운 배경 0.35 / 밝은 배경 0.21)
