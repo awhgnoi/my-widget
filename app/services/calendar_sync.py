@@ -1,6 +1,8 @@
 """톡캘린더(iCal 주소)에서 일정을 가져와요. Qt 없이 단독으로 동작."""
 import json
 import os
+import re
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 
@@ -85,6 +87,24 @@ def parse_ics(text, name="", color=None, today=None):
     return out
 
 
+_URL_RE = re.compile(r"(?:https?|webcal)://[^\s'\"<>]+", re.I)
+
+
+def _scrub(msg, url=""):
+    """오류 글에 섞인 캘린더 주소를 가려요 (비밀이 들어 있는 주소가 로그에 남지 않게)."""
+    msg = _URL_RE.sub("(주소)", str(msg))
+    url = str(url or "")
+    parts = [url]
+    try:
+        sp = urllib.parse.urlsplit(url)
+        parts += [sp.path + ("?" + sp.query if sp.query else ""), sp.path, sp.query]
+    except ValueError:
+        pass
+    for part in sorted({p for p in parts if len(p) >= 8}, key=len, reverse=True):   # 너무 짧은 조각은 건드리지 않아요
+        msg = msg.replace(part, "(주소)")
+    return msg
+
+
 def _download(url, timeout=15):
     if url.startswith("webcal://"):
         url = "https://" + url[len("webcal://"):]
@@ -107,7 +127,7 @@ def fetch_all(cals=None):
             ok += 1
             fresh.add(name)
         except Exception as exc:
-            print("캘린더 불러오기 실패:", name, exc)
+            print("캘린더 불러오기 실패:", name, _scrub(exc, c.get("url")))     # 오류 글에 주소가 섞여도 로그에는 남기지 않아요
             failed.append(name)
     if cals and ok == 0:
         raise RuntimeError("모든 캘린더를 불러오지 못했어요")
