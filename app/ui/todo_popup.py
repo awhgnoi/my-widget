@@ -38,9 +38,12 @@ class _Editor(QPlainTextEdit):
 
 
 class TodoPopup(QWidget):
-    def __init__(self, ctl, anchor_rect, items, on_change, add=False, on_closed=None):
+    def __init__(self, ctl, anchor_rect, items, on_change, add=False, on_closed=None, title="할 일", timed=True, bullet="circle",
+                 place="center"):
+        """title/timed/bullet: 메모 창으로 쓸 때 (제목, 알림 시간 없음, 점 모양). place="above": 기준 자리 위쪽에 떠요 (독의 타일용)."""
         super().__init__()
         self.ctl, self.items, self.on_change, self.on_closed = ctl, items, on_change, on_closed
+        self.title, self.timed, self.bullet = title, timed, bullet
         self.k = ctl.geo.scale
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -53,6 +56,8 @@ class TodoPopup(QWidget):
         bw, bh = min(bw, scr.width() - 20), min(bh, scr.height() - 20)
         bx = min(max(ar.center().x() - bw // 2, scr.left() + 8), scr.right() - 8 - bw)
         by = min(max(ar.center().y() - bh // 2, scr.top() + 8), scr.bottom() - 8 - bh)
+        if place == "above":
+            by = max(scr.top() + 8, min(ar.top() - round(14 * k) - bh, scr.bottom() - 8 - bh))
         self.end = QRect(bx, by, bw, bh)                       # 열린 모습 (화면 좌표)
         self.start = ar                                        # 처음 모습 = 카드 자리
         self.setGeometry(self.end.adjusted(-self.sh, -self.sh, self.sh, self.sh))
@@ -226,8 +231,9 @@ class TodoPopup(QWidget):
         # 내용은 박스가 거의 다 열린 뒤에 부드럽게 나타나요 (작은 카드와 겹쳐 보이지 않게)
         p.setOpacity(max(0.0, min(1.0, (self.t - 0.15) / 0.5)))
         end_w = (self.end.width() - 28 * k) / k
-        draw_todo(p, min(w, end_w) if self.t < 1 else w, h, self.items, PX, self._edit_state(), False, self.hits, rects=self.rects, real_editor=True)
-        if self.ed is not None:
+        draw_todo(p, min(w, end_w) if self.t < 1 else w, h, self.items, PX, self._edit_state(), False, self.hits, title=self.title,
+                  rects=self.rects, real_editor=True, timed=self.timed, bullet=self.bullet)
+        if self.ed is not None and self.timed:
             self.hits[:0] = []                                   # (패널 칸이 목록 칸보다 먼저 눌리도록 앞에 넣어요)
             panel = []
             draw_time_panel(p, w, h, self.edit_time, panel)
