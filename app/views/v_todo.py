@@ -54,6 +54,13 @@ def draw_check(p, cx, cy, done):
         p.drawEllipse(QPointF(cx, cy), CIRCLE_R - 0.8, CIRCLE_R - 0.8)
 
 
+def draw_dot(p, cx, cy):
+    """메모 항목 앞의 작은 노란 점 (할 일의 동그라미 대신)."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#ffd95c"))
+    p.drawEllipse(QPointF(cx, cy), 3.8, 3.8)
+
+
 def draw_plus(p, rect, hot=False):
     """왼쪽 위 + 버튼 (둥근 알약 안의 +)."""
     bg = with_alpha(T.accent, 60 if hot else 38)
@@ -125,16 +132,18 @@ def draw_time_panel(p, w, h, tm, hits):
     hits.append((QRectF(0, y, w, PANEL_H), ("panel", 0)))          # 줄 바탕을 눌러도 팝업이 닫히지 않게
 
 
-def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False):
+def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False,
+              timed=True, bullet="circle"):
     """목록 전체를 (0,0)-(w,h) 안에 그려요.
-    items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간])."""
+    items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간]).
+    timed=False 면 알림 시간 칩을 그리지 않고, bullet="dot" 이면 동그라미(완료 체크) 대신 작은 점을 그려요 (메모용)."""
     done_n = sum(1 for it in items if it.get("done"))
     plus = QRectF(0, 0, 30, 22)
     draw_plus(p, plus)
     if hits is not None:
         hits.append((plus, "add"))
     draw_text(p, QRectF(38, 0, w - 38 - 50, 22), title, 13, T.text_hi, True)
-    if items:
+    if items and bullet == "circle":
         draw_text(p, QRectF(w - 60, 0, 60, 22), f"{done_n}/{len(items)}", 10.5, T.text3, False, Qt.AlignRight | Qt.AlignVCenter)
     y = 28.0
     text_x, text_w = CIRCLE_R * 2 + 10, w - (CIRCLE_R * 2 + 10) - 4
@@ -148,6 +157,8 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
         editing = edit is not None and edit[0] == idx
         text = edit[1] if editing else it.get("text", "")
         tm = (edit[2] if len(edit) > 2 else None) if editing else it.get("time")      # 알림 시간 (없으면 None)
+        if not timed:
+            tm = None
         text_w = full_w - (CHIP_W + 6 if tm else 0)
         rh = row_height(text if text else " ", px, text_w)
         if y + 20 > h:
@@ -158,11 +169,17 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
             p.setBrush(with_alpha(T.accent, 26))
             p.drawRoundedRect(row.adjusted(-4, 0, 4, 0), 8, 8)
         cy = y + ROW_PAD + LINE_H / 2
-        done = bool(it.get("done"))
-        draw_check(p, CIRCLE_R + 1, cy, done)
+        done = bool(it.get("done")) and bullet == "circle"
+        if bullet == "circle":
+            draw_check(p, CIRCLE_R + 1, cy, done)
+        else:
+            draw_dot(p, CIRCLE_R + 1, cy)
         if hits is not None and idx is not None:
-            hits.append((QRectF(0, y, CIRCLE_R * 2 + 8, rh), ("check", idx)))
-            hits.append((QRectF(text_x, y, full_w, rh), ("edit", idx)))
+            if bullet == "circle":
+                hits.append((QRectF(0, y, CIRCLE_R * 2 + 8, rh), ("check", idx)))
+                hits.append((QRectF(text_x, y, full_w, rh), ("edit", idx)))
+            else:
+                hits.append((QRectF(0, y, w, rh), ("edit", idx)))
         if tm:
             draw_chip(p, QRectF(w - CHIP_W - 2, y + ROW_PAD, CHIP_W, 18), tm, done)
         col = with_alpha(T.text3, 150) if done else T.text_hi
