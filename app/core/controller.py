@@ -947,14 +947,16 @@ class Controller(QObject):
             self.settings.raise_()
             self.settings.activateWindow()
             return
-        self.settings = SettingsDialog(self)
-        self.settings.finished.connect(lambda *_: self._settings_closed())
-        self.settings.show()
+        dlg = self.settings = SettingsDialog(self)
+        dlg.finished.connect(lambda *_: self._settings_closed(dlg))
+        dlg.show()
 
-    def _settings_closed(self):
+    def _settings_closed(self, dlg=None):
         self.settings = None
         self.last_active = time.monotonic()
         self.flush_backup()
+        if dlg is not None:
+            dlg.deleteLater()           # 설정창의 버튼들이 창을 붙잡고 있어서(서로 물려 있어서) 닫아도 메모리에 남아요. 직접 지워요
 
     def open_widget_settings(self, kind):
         if kind not in WS.SCHEMA:
@@ -970,8 +972,10 @@ class Controller(QObject):
         d.show()
 
     def _wdialog_closed(self, kind):
-        self.wdialogs.pop(kind, None)
+        d = self.wdialogs.pop(kind, None)
         self.last_active = time.monotonic()
+        if d is not None:
+            d.deleteLater()             # 닫은 설정창은 메모리에서 지워요 (설정창과 같은 이유)
 
     def apply_widget_settings(self):
         """위젯별 설정을 저장하고 바로 반영해요."""

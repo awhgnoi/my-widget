@@ -18,8 +18,13 @@ API = "https://api.github.com"
 ARCHIVE = "https://codeload.github.com"
 from paths import ROOT as HERE, cleanup_legacy
 STATE = "update_state.json"
-KEEP = {"calendars.json", "config.json", "layout.json", "update_state.json"}
+KEEP = {"calendars.json", "config.json", "layout.json", "todo.json", "update_state.json"}
 SKIP_DIRS = {".venv", "backups", "__pycache__", ".git"}
+
+
+def _unsafe(name: str) -> bool:
+    """zip 안의 파일 이름이 폴더 밖으로 나가는 모양인가: 위로 올라가기(..), 절대 경로, 드라이브 글자·':' 가 든 이름 (역슬래시도 같이 봐요)."""
+    return ".." in name.replace("\\", "/").split("/") or ":" in name or name.startswith(("/", "\\"))
 
 
 def _skip(rel: Path):
@@ -104,8 +109,10 @@ def apply_zip(data: bytes, root=HERE):
     for n in names:
         if not n.startswith(base):
             continue
+        if _unsafe(n[len(base):]):                                     # 폴더 밖으로 나가는 이름은 받지 않아요
+            continue
         rel = Path(n[len(base):])
-        if ".." in rel.parts or rel.is_absolute() or _skip(rel):
+        if rel.is_absolute() or _skip(rel):
             continue
         files[rel] = z.read(n)
     for rel, b in files.items():                                       # 코드가 문법 오류 없이 읽히는지 먼저 확인해요
@@ -114,23 +121,37 @@ def apply_zip(data: bytes, root=HERE):
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     bdir = root / "backups" / f"code_{stamp}"
     changed, req = 0, False
-    for rel, b in files.items():
-        dst = root / rel
-        if dst.exists():
-            if dst.read_bytes() == b:
-                continue
-            (bdir / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst, bdir / rel)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(dst.name + ".tmp")
-        try:
-            tmp.write_bytes(b)
-            os.replace(tmp, dst)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
-        changed += 1
-        req = req or rel.name == "requirements.txt"
+    done = []                                                          # 이미 바꾼 파일 (도중에 실패하면 원래대로 되돌려요)
+    try:
+        for rel, b in files.items():
+            dst = root / rel
+            existed = dst.exists()
+            if existed:
+                if dst.read_bytes() == b:
+                    continue
+                (bdir / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst, bdir / rel)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".tmp")
+            try:
+                tmp.write_bytes(b)
+                os.replace(tmp, dst)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
+            done.append((rel, existed))
+            changed += 1
+            req = req or rel.name == "requirements.txt"
+    except Exception:
+        for rel, existed in reversed(done):                            # 절반만 바뀐 코드가 남지 않게 되돌려요 (새로 만든 파일은 지우고, 있던 파일은 보관본으로)
+            try:
+                if existed:
+                    shutil.copy2(bdir / rel, root / rel)
+                else:
+                    (root / rel).unlink()
+            except OSError:
+                pass
+        raise
     cleanup_legacy(root)                                               # 폴더 구조가 바뀐 버전이면 옛 .py 를 치워요
     import backup
     backup.prune_code(base=root)                                       # 코드 보관 폴더는 최근 5개만 남겨요

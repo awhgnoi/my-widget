@@ -282,6 +282,7 @@ class EventStore(QObject):
         self._has = False                 # 켜져 있는 캘린더가 하나라도 있는지 (그릴 때마다 파일을 읽지 않게 기억해 둬요)
         self._busy = False                # 지금 일정을 받는 중인지 (겹쳐서 또 받지 않게)
         self._queued = False              # 받는 도중에 '다시 받기' 요청이 들어왔는지
+        self._flag_lock = threading.Lock()    # 위 두 값은 받는 스레드와 화면 쪽이 같이 만지므로 잠그고 바꿔요
         self._memo = {}                   # 날짜별·구간별 계산 결과 (일정이 바뀌면 비워요)
         self.reload_colors()
         self.fetched.connect(self.set_events)
@@ -382,12 +383,13 @@ class EventStore(QObject):
         """백그라운드로 일정을 새로 받아요. 이미 받는 중이면 겹쳐서 또 받지 않아요 (queue=True 면 끝난 뒤에 한 번 더 받아요).
         받기 시작했으면 True."""
         self.reload_colors()
-        if self._busy:
-            self._queued = self._queued or bool(queue)
-            return False
-        if not self._has:
-            return False
-        self._busy = True
+        with self._flag_lock:
+            if self._busy:
+                self._queued = self._queued or bool(queue)
+                return False
+            if not self._has:
+                return False
+            self._busy = True
         threading.Thread(target=self._run, daemon=True).start()
         return True
 
@@ -398,8 +400,9 @@ class EventStore(QObject):
             print("일정 새로고침 실패:", exc)
             self.failed.emit()
         finally:
-            again, self._queued = self._queued, False
-            self._busy = False
+            with self._flag_lock:
+                again, self._queued = self._queued, False
+                self._busy = False
             if again:
                 self.again.emit()
 

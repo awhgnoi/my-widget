@@ -1,5 +1,6 @@
 """설정 기본값과 불러오기·저장 (Qt 없이 단독으로 동작)."""
 import copy
+import math
 
 from common import load_json, save_json
 
@@ -90,6 +91,69 @@ def migrate(cfg):
     return cfg
 
 
+# 숫자 설정의 허용 범위 (설정창이 받는 범위와 같아요). 손으로 고쳤거나 다른 곳에서 가져온 파일에 터무니없는 값이 있어도
+# 타이머·애니메이션에서 프로그램이 멈추지 않게 이 범위 안으로 맞춰요. 범위 안의 값은 그대로 둬요. (backup_keep 0 = 오래된 백업을 지우지 않음)
+RANGES = {
+    "trigger_height": (2, 200), "hide_delay_sec": (0, 10), "fade_in_ms": (0, 5000), "fade_out_ms": (0, 5000),
+    "background_opacity": (0.1, 1.0), "scale_pct": (50, 300), "bar_gap": (0, 200), "bar_shift": (-2000, 2000),
+    "update_hours": (1, 168), "grid_cols": (3, 6), "grid_rows": (6, 16), "anim_fps": (30, 144), "resize_anim_ms": (0, 1000),
+    "calendar_refresh_min": (1, 1440), "weather_refresh_min": (1, 1440), "backup_keep": (0, 1000),
+    "bluetooth.refresh_min": (1, 1440),
+    "airpods.hold_sec": (1.0, 60.0), "airpods.min_rssi": (-120, 0), "airpods.cooldown_sec": (0, 3600),
+    "chime.hold_sec": (0.5, 60.0), "chime.anim_ms": (0, 5000), "chime.size_pct": (50, 250), "chime.bg_opacity": (10, 100),
+    "chime.fade_ms": (100, 5000),
+    "hover.dwell_ms": (0, 1500), "hover.corner_px": (4, 60),
+    "hover.clock.w": (1, 6), "hover.clock.h": (1, 6), "hover.bt.w": (1, 6), "hover.bt.h": (1, 6),
+}
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _clamp_numbers(cfg):
+    """RANGES 에 적힌 숫자들을 허용 범위 안으로 맞춰요."""
+    for path, (lo, hi) in RANGES.items():
+        keys = path.split(".")
+        d = cfg
+        for k in keys[:-1]:
+            d = d.get(k) if isinstance(d, dict) else None
+        if not isinstance(d, dict) or keys[-1] not in d:
+            continue
+        v = d[keys[-1]]
+        d[keys[-1]] = max(lo, min(hi, v)) if _is_num(v) else lo if isinstance(v, float) else v
+
+
+def _fix_profiles(cfg):
+    """해상도별 설정(profiles) 안의 값이 이상하면(글자가 들어간 여백 등) 그 값만 빼서 기본값을 쓰게 해요."""
+    profs = cfg.get("profiles")
+    for key in list(profs):
+        prof = profs[key]
+        if not isinstance(prof, dict):
+            del profs[key]
+            continue
+        for name in ("margin_right", "margin_top"):
+            if name in prof:
+                if _is_num(prof[name]):
+                    prof[name] = max(0, min(2000, prof[name]))
+                else:
+                    del prof[name]
+        if "default_place" in prof and not (_is_num(prof["default_place"]) and prof["default_place"] >= 0):
+            prof["default_place"] = 0
+        if "scale" in prof and prof["scale"] != "auto" and not (_is_num(prof["scale"]) and prof["scale"] > 0):
+            prof["scale"] = "auto"
+        if prof.get("side") not in (None, "right", "left"):
+            del prof["side"]
+
+
+def _fix_nested(default, v):
+    """묶음(dict) 안쪽 값도 기본값과 종류가 다르면(숫자 칸에 글자 등) 기본값으로 되돌려요. 기본값에 없는 이름은 그대로 둬요."""
+    if not isinstance(default, dict) or not isinstance(v, dict):
+        return v
+    return {k: (_fix_nested(default[k], x) if _same_kind(default[k], x) else copy.deepcopy(default[k])) if k in default else x
+            for k, x in v.items()}
+
+
 def _same_kind(default, v):
     """값의 종류(글자·숫자·켜기끄기·목록·묶음)가 기본값과 같은가 (손으로 고쳐 이상해진 설정을 걸러내요)."""
     if isinstance(default, bool):
@@ -111,6 +175,9 @@ def from_raw(raw):
     raw = raw if isinstance(raw, dict) else {}
     raw = {k: v for k, v in raw.items() if k not in DEFAULT_CONFIG or k == "version" or _same_kind(DEFAULT_CONFIG[k], v)}
     cfg = deep_merge(DEFAULT_CONFIG, raw)
+    for key, default in DEFAULT_CONFIG.items():                        # 묶음 안쪽 값의 종류도 걸러요
+        if isinstance(default, dict) and key != "profiles":
+            cfg[key] = _fix_nested(default, cfg[key])
     for key in ("places", "apps"):                                     # 목록 안에 이상한 항목이 있으면 그것만 빼요
         cfg[key] = [x for x in cfg[key] if isinstance(x, dict)]
     cfg["places"] = [x for x in cfg["places"] if isinstance(x.get("name"), str)]
@@ -118,7 +185,10 @@ def from_raw(raw):
         cfg["version"] = int(raw.get("version", 0)) if raw else VERSION     # 설정 파일이 아예 없으면 새로 설치한 것
     except (TypeError, ValueError):
         cfg["version"] = 0
-    return migrate(cfg)
+    cfg = migrate(cfg)
+    _fix_profiles(cfg)
+    _clamp_numbers(cfg)
+    return cfg
 
 
 def load_config():
