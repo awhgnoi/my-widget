@@ -9,8 +9,8 @@ import threading
 import time
 import traceback
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, QRect, QRectF, QTimer, Signal
-from PySide6.QtGui import QCursor, QImage, QPixmap
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QImage, QPixmap
 
 import anim
 import dock_model as M
@@ -22,6 +22,7 @@ import ui_style as UI
 from appconfig import DEFAULT_CONFIG
 from common import find_shortcut, open_target
 from dock_icons import IconBank
+from dock_clockpop import ClockPopup
 from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, MusicPopup, PreviewPanel, SearchPopup, StatusBar, VolumePopup, TipLabel
 import dock_view as DV
 from dock_view import DockView, DragGhost
@@ -131,13 +132,16 @@ class DockController(QObject):
         self.wake_since = None
         self.drag, self.ext, self.ghost = None, None, None
         self.in_menu = False
-        self.memo_pop = self.calc_pop = None
+        self.memo_pop = self.calc_pop = self.clock_pop = None
+        self._clock_token = None
         self._bt_timer = self._win_timer = None
         self.vol_pop = None                                                              # 마스터 볼륨 창
         self.music_pop = None                                                            # 상태 막대 소리 칸을 왼쪽 클릭하면 뜨는 음악 조절 창
         self.flip = False                                                                # 독이 화면 위쪽이라 위아래를 뒤집어 쓰는 중인가
         self._mv = None                                                                  # 독·상태 막대를 끌어 옮기는 중의 정보
         self._tray_t = 0.0
+        self._win_down_t, self._win_tap_t, self._win_long_done = 0.0, 0.0, False         # 윈도우 키: 누른 시각, 마지막으로 짧게 누른 시각, 길게 눌러 이미 검색창을 열었는가
+        self._wa_gap_last = None                                                         # 작업 영역이 모니터보다 줄어 있던 정도 (바뀔 때만 widget.log 에 남겨요)
         self.search_pop, self._search_token, self.key_hooked = None, None, False       # 윈도우 키로 뜨는 검색창, 키 가로채기 켜짐 여부
         self.calc_sci, self.calc_deg = False, True                       # 계산기 마지막 모드(공학용 여부, 각도 단위)
         self._memo_token = self._calc_token = None
@@ -255,7 +259,13 @@ class DockController(QObject):
             if n:
                 self.note(f"작업 표시줄 숨김 ({n}개)")
             if W.wa_disabled() and not was_off:
-                self.note("작업 표시줄이 계속 다시 떠서 '작업 영역 넓히기'를 멈춤 (깜빡임 방지, 하단에 빈 띠가 남을 수 있음)")
+                self.note("작업 표시줄이 계속 다시 떠서 숨기기를 잠시 멈춤 (깜빡임 방지, 90초 뒤 한 번 더 시도해요)")
+            elif was_off and not W.wa_disabled():
+                self.note("작업 표시줄 숨기기를 다시 시도함")
+            gap = W.work_area_gap()
+            if gap != self._wa_gap_last:                                     # 하단 검은 띠의 원인을 나중에 알 수 있게 작업 영역이 바뀔 때마다 남겨요
+                self._wa_gap_last = gap
+                self.note("작업 영역 확인: " + ("읽지 못함" if gap < 0 else ("모니터 전체를 씀 (띠 없음)" if gap == 0 else f"모니터보다 {gap}px 작음 (하단·상단에 빈 띠가 보일 수 있음)")))
             hidden = True
         else:
             hidden = False
@@ -274,7 +284,7 @@ class DockController(QObject):
             self.apply_taskbar()
 
     def apply_keyhook(self):
-        """'win_search' 가 켜져 있으면 윈도우 키를 가로채서 시작 메뉴는 막고, 길게 누르면 검색창을 띄워요 (Win+E 같은 조합은 그대로)."""
+        """'win_search' 가 켜져 있으면 윈도우 키를 가로채서 시작 메뉴는 막고, 한 번 누르면 독을 올리고 길게(또는 두 번) 누르면 검색창을 띄워요 (Win+E 같은 조합은 그대로)."""
         c = self.conf()
         win, bt = bool(c.get("win_search", True)), bool(c.get("widget_key", True))
         want = win or bt
@@ -317,17 +327,60 @@ class DockController(QObject):
             W.type_backtick()
 
     def _win_key(self, state):
-        """윈도우 키: 0.6초 넘게 누르고 있으면 독 검색창. 다른 키와 함께 누르거나(Win+E 등) 그 전에 떼면 아무 일 없어요 (시작 메뉴는 늘 막혀요)."""
+        """윈도우 키 (훅 안에서 불려서 화면 쪽 일로 넘겨요). state: down(누름) · cancel(누른 채 다른 키가 눌림 = 조합) · tap(다른 키 없이 뗌) · up(조합 뒤에 뗌).
+        tap 한 번이면 독이 나오고, 길게 누르거나 두 번 누르면 독 검색창이에요 (설정 win_open). 다른 키와 함께 누르면(Win+E 등) 아무 일 없고, 시작 메뉴는 늘 막혀요."""
         QTimer.singleShot(0, lambda: self._win_apply(state))
 
+    def win_modes(self):
+        """(길게 누르기로 검색창, 두 번 누르기로 검색창) 을 쓰는가."""
+        m = self.conf().get("win_open", "both")
+        return m in ("hold", "both"), m in ("double", "both")
+
     def _win_apply(self, state):
+        c = self.conf()
+        now = time.monotonic()
+        W.note_user_event()                                    # 윈도우 키 때문에 작업 표시줄이 잠깐 떠도 '계속 다시 뜸'으로 세지 않아요
+        hold_ok, dbl_ok = self.win_modes()
+        hold_ms = int(c.get("win_hold_ms", self.LONG_PRESS_MS))
         t = self._long_timer("_win_timer", self._win_long)
         if state == "down":
-            t.start(int(self.conf().get("win_hold_ms", self.LONG_PRESS_MS)))
+            self._win_long_done = False
+            self._win_down_t = now
+            if hold_ok:
+                t.start(hold_ms)
+            return
+        t.stop()
+        if state != "tap":                                     # 조합(Win+E 등: cancel, 그 뒤에 떼면 up)이나 그 밖: 아무 일 없고 두 번 누르기도 처음부터 다시
+            self._win_tap_t = 0.0
+            return
+        if self._win_long_done:                                # 길게 눌러 검색창을 이미 연 뒤에 뗀 것
+            self._win_long_done = False
+            self._win_tap_t = 0.0
+            return
+        tap_max = min(0.5, hold_ms / 1000.0) if hold_ok else 0.5
+        if now - self._win_down_t > tap_max:                   # 오래 눌렀지만 길게 누르기가 꺼져 있음: 짧게 누른 것으로 치지 않아요
+            self._win_tap_t = 0.0
+            return
+        gap = max(0.15, float(c.get("win_double_ms", 400)) / 1000.0)
+        if dbl_ok and self._win_tap_t and now - self._win_tap_t <= gap:
+            self._win_tap_t = 0.0
+            self.note("윈도우 키 두 번 누름: 독 검색창")
+            self.open_search()
         else:
-            t.stop()
+            self._win_tap_t = now
+            self.note("윈도우 키 한 번 누름: 독 나타내기")
+            self.reveal()
+
+    def reveal(self, extra=3.0):
+        """독을 올려서 마우스가 가까이 없어도 (숨김 시간 + extra)초 동안 그대로 둬요. 위젯 판이 열려 있으면 올리지 않아요."""
+        if self.main.shown:
+            return
+        self.set_visible(True)
+        self.last_near = time.monotonic() + float(extra)
 
     def _win_long(self):
+        self._win_long_done = True
+        self._win_tap_t = 0.0
         self.note("윈도우 키 길게 누름: 독 검색창")
         self.open_search()
 
@@ -338,8 +391,7 @@ class DockController(QObject):
             return
         self.close_editors()
         self.set_visible(True)
-        scr, v = self.screen_rect(), self.view
-        w, h = v.width(), v.height()
+        v = self.view
         anchor = self.rest_rect()                                  # 독이 다 올라왔을 때의 자리
         if self.flip:                                              # 독이 위쪽이면 판 아랫변까지만 (그 아래로 검색창이 열려요)
             anchor = QRect(anchor.left(), anchor.top(), anchor.width(), round(v.pill_y() + (M.IC + 2 * M.PAD) * self.ue))
@@ -406,7 +458,6 @@ class DockController(QObject):
             self.max_pct = float(c.get("max_pct", 70))
         except (TypeError, ValueError):
             self.max_pct = 70.0
-        self.view.stack_max = int(c["stack_max"])
         self.view.tab_mode = c["drawer_handle"]
         self.view.clock_pct = int(c.get("clock_pct", 130))
         self.view.shadow_pct = int(c.get("icon_shadow", 45))
@@ -440,9 +491,8 @@ class DockController(QObject):
         self.place()
 
     def place(self):
-        scr = self.screen_rect()
         v = self.view
-        w, h = v.width(), v.height()
+        h = v.height()
         shift = round(self.drawer_t * self.SHIFT * self.ue)
         rest = self.rest_rect()
         x = rest.left()
@@ -451,32 +501,11 @@ class DockController(QObject):
         v.move(x, y)
         self.place_status()
 
-    def place_status(self):
-        """상태 막대: 독과 따로 자리를 정해요 (설정 status_h·status_v 모서리 기준, status_right·status_bottom 은 그 모서리에서 떨어진 거리, -1 은 자동).
-        기본은 화면 오른쪽 아래. 독과 함께 올라오고 내려가지만 '독이 내려가도 보이기'를 켜면 늘 떠 있어요 (설정 dock.status_bar 가 꺼져 있거나 배터리 팝업이 떠 있으면 숨김)."""
-        st = self.status
-        c = self.conf()
-        always = bool(c.get("status_always", False))
-        on = bool(c.get("status_bar", True)) and (self.vis > 0.001 or always) and not self._bt_hover_on()
-        if not on:
-            if st.isVisible():
-                st.hide()
-            return
+    def status_rest_xy(self):
+        """상태 막대 창의 왼쪽 위 (독이 다 올라와 있을 때의 자리). 설정 status_h·status_v 모서리 기준, status_right·status_bottom 은 그 모서리에서 떨어진 거리(-1 은 자동)."""
+        st, c = self.status, self.conf()
         scr, ue = self.screen_rect(), self.ue
-        st.set_spacing(c.get("status_gap", 2), c.get("status_pad", 8))
-        st.set_tray(bool(c.get("status_tray", True)))
-        if abs(st.ue_last - ue) > 1e-4:
-            st.ue_last = ue
-            st.relayout()
         hmode, vmode = c["status_h"], c["status_v"]
-        if self._mv is not None and self._mv.get("kind") == "status" and self._mv.get("pos") is not None:
-            x, y0 = self._mv["pos"].x(), self._mv["pos"].y()
-            st.move(x, y0)
-            st.setWindowOpacity(1.0)
-            if not st.isVisible():
-                st.show()
-                st.raise_()
-            return
         mh = int(c.get("status_right", -1))
         if mh < 0:                                                      # 자동: 오른쪽이면 위젯(오른쪽에 붙였을 때)의 오른쪽 끝에 맞춰요
             mh = round(14 * ue)
@@ -498,7 +527,47 @@ class DockController(QObject):
             m = round(14 * ue) if mv < 0 else mv
             top = scr.bottom() + 1 - m - st.ch if vmode == "bottom" else scr.top() + m
         x = (scr.right() + 1 - mh - st.cw - st.sh) if hmode == "right" else (scr.left() + mh - st.sh)
-        y = top - st.sh
+        return x, top - st.sh
+
+    def status_rest_rect(self):
+        """상태 막대가 자리 잡는 곳의 화면 좌표 사각형 (알림이 이 막대 위에 떠요). 상태 막대를 끄면 None."""
+        if not self.conf().get("status_bar", True):
+            return None
+        st = self.status
+        c = self.conf()
+        st.set_spacing(c.get("status_gap", 2), c.get("status_pad", 8))
+        if abs(st.ue_last - self.ue) > 1e-4:
+            st.ue_last = self.ue
+            st.relayout()
+        x, y = self.status_rest_xy()
+        return QRect(x + st.sh, y + st.sh, st.cw, st.ch)
+
+    def place_status(self):
+        """상태 막대: 독과 따로 자리를 정해요 (자리 계산은 status_rest_xy). 독과 함께 올라오고 내려가지만 '독이 내려가도 보이기'를 켜면 늘 떠 있어요 (설정 dock.status_bar 가 꺼져 있거나 배터리 팝업이 떠 있으면 숨김)."""
+        st = self.status
+        c = self.conf()
+        always = bool(c.get("status_always", False))
+        on = bool(c.get("status_bar", True)) and (self.vis > 0.001 or always) and not self._bt_hover_on()
+        if not on:
+            if st.isVisible():
+                st.hide()
+            return
+        ue = self.ue
+        st.set_spacing(c.get("status_gap", 2), c.get("status_pad", 8))
+        st.set_tray(bool(c.get("status_tray", True)))
+        if abs(st.ue_last - ue) > 1e-4:
+            st.ue_last = ue
+            st.relayout()
+        vmode = c["status_v"]
+        if self._mv is not None and self._mv.get("kind") == "status" and self._mv.get("pos") is not None:
+            x, y0 = self._mv["pos"].x(), self._mv["pos"].y()
+            st.move(x, y0)
+            st.setWindowOpacity(1.0)
+            if not st.isVisible():
+                st.show()
+                st.raise_()
+            return
+        x, y = self.status_rest_xy()
         if not always:
             y += (1 if vmode == "bottom" else -1) * round((1.0 - self.vis) * (st.height() + 14 * ue))
         st.move(x, y)
@@ -613,7 +682,7 @@ class DockController(QObject):
 
     def _near(self, pos):
         """마우스가 독·팝업 위에 있거나, 독을 쓰는 중인가 (그동안은 자동으로 숨지 않아요)."""
-        if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop or self.vol_pop or self.music_pop or self._mv is not None:
+        if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop or self.clock_pop or self.vol_pop or self.music_pop or self._mv is not None:
             return True
         if self.todo_from_dock and self.main.todo_pop is not None:
             return True
@@ -650,9 +719,14 @@ class DockController(QObject):
         elif self._in_wake(pos):
             if self.wake_since is None:
                 self.wake_since = now
-            if now - self.wake_since >= float(c.get("wake_ms", 120)) / 1000.0:
+            need = float(c.get("wake_ms", 120)) / 1000.0
+            if self.covering:                                  # 전체 화면 프로그램이 앞에 있을 때는 가장자리를 스치는 정도로는 올라오지 않아요 (제목 표시줄을 잡으러 가는 길 등)
+                need = max(need, 0.35)
+            if QGuiApplication.mouseButtons() != Qt.NoButton:   # 창을 끌거나 버튼을 누른 채 지나갈 때는 더 오래 머물러야 올라와요
+                need = max(need, 0.8)
+            if now - self.wake_since >= need:
                 want, self.last_near = True, now
-                why = "마우스가 화면 아래 가운데에 머물러서"
+                why = "마우스가 독이 있는 가장자리에 머물러서"
         else:
             self.wake_since = None
         if want != self.vis_target:
@@ -772,8 +846,10 @@ class DockController(QObject):
             self._was_open.add("memo")
         if self.calc_pop is not None:
             self._was_open.add("calc")
-        if self.todo_from_dock and self.main.todo_pop is not None:
+        if self.clock_pop is not None:
             self._was_open.add("clock")
+        if self.todo_from_dock and self.main.todo_pop is not None:
+            self._was_open.add("todo")
         self.close_editors()
 
     def close_editors(self):
@@ -781,6 +857,9 @@ class DockController(QObject):
         if pop is not None:
             pop.close_now()
         pop, self.calc_pop, self._calc_token = self.calc_pop, None, None
+        if pop is not None:
+            pop.close_now()
+        pop, self.clock_pop, self._clock_token = self.clock_pop, None, None
         if pop is not None:
             pop.close_now()
         pop, self.search_pop, self._search_token = self.search_pop, None, None
@@ -949,10 +1028,11 @@ class DockController(QObject):
         ue, v = self.ue, self.view
         rest = self.rest_rect()
         dock_top = rest.top() + round(v.pill_y())                     # 독 판의 윗변 (독이 다 올라왔을 때)
+        h_u = DrawerPanel.height_u(len(self.data.drawer))             # 서랍 높이 (단위: 글줄이 없어서 아이콘 + 위아래 여백)
         if self.flip:                                                 # 독이 위쪽에 있으면 서랍은 판 아래로 열려요
             top = dock_top + round((M.IC + 2 * M.PAD) * ue) + round((17 + 8) * ue)
         else:
-            top = dock_top - round((17 + 8 + 66) * ue)               # 손잡이(17) + 간격(8) + 서랍 높이(66) 만큼 위
+            top = dock_top - round((17 + 8 + h_u) * ue)              # 손잡이(17) + 간격(8) + 서랍 높이 만큼 위
         self.drawer.show_entries(self.data.drawer, rest.center().x(), top, add=self.add_drawer_program)
 
     def close_drawer(self):
@@ -986,7 +1066,7 @@ class DockController(QObject):
             else:
                 self.click_item(it)
         elif kind == "tile" and button == "left":
-            {"dl": self.open_downloads, "memo": self.toggle_memo, "calc": self.toggle_calc, "clock": lambda: None}[name]()
+            {"dl": self.open_downloads, "memo": self.toggle_memo, "calc": self.toggle_calc, "clock": self.toggle_clock}[name]()
         elif kind == "tab" and button == "left":
             self.toggle_drawer_pin()
 
@@ -1017,8 +1097,16 @@ class DockController(QObject):
         self.dl.disappear(60)
         open_target(path)
 
-    def open_clock_todo(self):
+    def toggle_clock(self):
+        """시계 칸을 누르면 작은 달력이 떠요 (위젯 판은 열리지 않아요). 이미 떠 있던 것을 다시 누르면 닫혀요."""
         if "clock" in self._was_open:
+            return
+        token = object()
+        self._clock_token = token
+        self.clock_pop = ClockPopup(self, self._tile_global("clock"), on_closed=lambda: self._editor_closed("clock", token))
+
+    def open_clock_todo(self):
+        if "todo" in self._was_open:
             return
         self.todo_from_dock = True
         self.main.open_todo_at(self._tile_global("clock").toRect(), False, above=True)
@@ -1134,7 +1222,7 @@ class DockController(QObject):
         QTimer.singleShot(0, lambda: self.main.apply_config(cfg))
 
     def toggle_chime(self):
-        """정시 알림(위에서 내려오는 시계 알림) 켜기·끄기."""
+        """정시 알림(상태 막대 위로 들어오는 알림) 켜기·끄기."""
         cfg = dict(self.main.cfg)
         ch = dict(cfg.get("chime") or {})
         ch["on"] = not bool(ch.get("on", True))
@@ -1211,17 +1299,68 @@ class DockController(QObject):
             return
         self._tray_t = now
         self.close_editors()
+        W.note_user_event(10.0)                                          # Win+B 로 작업 표시줄이 잠깐 뜨는 것은 '계속 다시 뜸'으로 세지 않아요
         W.send_win_b()
         QTimer.singleShot(380, self._tray_enter)
 
     def _tray_enter(self):
+        if W.find_tray_flyout():                                         # 윈도우 11 은 Win+B 만으로 열릴 때도 있어요: 이미 열렸으면 Enter 를 보내지 않아요 (아이콘이 눌리지 않게)
+            self.note("트레이 열기: 숨겨진 아이콘 창이 이미 열려 있음")
+            self._tray_place(0)
+            return
         cls = W.foreground_class()
         if cls.lower() in ("shell_traywnd", "shell_secondarytraywnd"):
             W.press_enter()
             self.note("트레이 열기: 알림 영역으로 이동해 Enter 보냄")
         else:
             self.note(f"트레이 열기: 작업 표시줄이 앞으로 오지 않아 Enter 를 보내지 않음 (앞 창 종류 {cls or '읽지 못함'})")
-            self.toast("트레이를 열지 못했어요")
+        QTimer.singleShot(120, lambda: self._tray_place(1))
+
+    def _tray_target(self, fl):
+        """숨겨진 아이콘 창 fl=(hwnd, 사각형) 이 놓일 왼쪽 위 자리 (윈도우 화면 좌표). 상태 막대가 없으면 None. 상태 막대의 ^ 단추 바로 위(막대가 위쪽이면 아래)에 조금 띄워서 놓아요."""
+        st = self.status
+        if not st.isVisible() or not st.tray or len(st.tws) < 4:
+            return None
+        scr = self.main.geo.screen
+        g, dpr = scr.geometry(), float(scr.devicePixelRatio() or 1.0)
+        mon = W.dock_monitor_rect(int(self.view.winId())) or (round(g.left() * dpr), round(g.top() * dpr), round((g.right() + 1) * dpr), round((g.bottom() + 1) * dpr))
+
+        def nat(x, y):                                                   # Qt 화면 좌표(논리 px) → 윈도우 실제 화면 좌표(px)
+            return mon[0] + (x - g.left()) * dpr, mon[1] + (y - g.top()) * dpr
+        bar = st.rect_global()
+        bl, bt = nat(bar.left(), bar.top())
+        br, bb = nat(bar.right() + 1, bar.bottom() + 1)
+        c3 = st.mapToGlobal(st.tile(3).center().toPoint())
+        cx, _cy = nat(c3.x(), c3.y())
+        return M.flyout_pos(fl[1], (bl, bt, br, bb), round(10 * self.ue * dpr), mon, center_x=cx)
+
+    def _tray_place(self, n, seen=False):
+        """숨겨진 아이콘 창이 보이면 상태 막대의 ^ 단추 위로 옮겨요. 아직 안 보이면 잠깐씩 기다려 다시 봐요 (열리는 데 걸리는 시간이 달라서). 끝내 안 열리면 그때 알려요."""
+        try:
+            fl = W.find_tray_flyout()
+            if fl is None:
+                if seen:
+                    return                                                 # 열렸다가 닫힘: 할 일 없음
+                if n < 8:
+                    QTimer.singleShot(120, lambda: self._tray_place(n + 1))
+                else:
+                    self.note("트레이 열기: 숨겨진 아이콘 창이 열리지 않음")
+                    self.toast("트레이를 열지 못했어요")
+                return
+            pos = self._tray_target(fl)
+            if pos is None:
+                if not seen:
+                    self.note("트레이 열기: 상태 막대가 없어 창을 옮기지 않음")
+                return
+            x, y = pos
+            if (fl[1][0], fl[1][1]) != (x, y):
+                ok = W.move_window(fl[0], x, y)
+                self.note(f"트레이 창 옮김: {fl[1][0]},{fl[1][1]} → {x},{y} ({'성공' if ok else '윈도우가 거부함'})")
+                if n < 14:                                                  # 창이 열리는 움직임이 끝난 뒤에 제자리로 돌아가 있으면 한 번 더 옮겨요
+                    QTimer.singleShot(160, lambda: self._tray_place(n + 3, True))
+        except Exception:                                                    # noqa: BLE001
+            self.note("트레이 창 옮기기 중 오류")
+            traceback.print_exc()
 
     @safe
     def toggle_volume(self):
@@ -1249,6 +1388,8 @@ class DockController(QObject):
             self.memo_pop, self._memo_token = None, None
         elif which == "calc" and token is self._calc_token:
             self.calc_pop, self._calc_token = None, None
+        elif which == "clock" and token is self._clock_token:
+            self.clock_pop, self._clock_token = None, None
         elif which == "search" and token is self._search_token:
             self.search_pop, self._search_token = None, None
 
@@ -1303,9 +1444,10 @@ class DockController(QObject):
             acts.append(None)
             acts.append(("독 끄기", self.turn_off))
         elif kind == "tile" and hit[1] == "clock":
+            acts.append(("달력 열기", self.toggle_clock))
             acts.append(("할 일 열기", self.open_clock_todo))
             on = bool((self.main.cfg.get("chime") or {}).get("on", True))
-            acts.append(("정시 알림(위에서 내려오는 시계) 끄기" if on else "정시 알림(위에서 내려오는 시계) 켜기", self.toggle_chime))
+            acts.append(("정시 알림 끄기" if on else "정시 알림 켜기", self.toggle_chime))
             acts.append(None)
             acts.append(("독 끄기", self.turn_off))
         else:
@@ -1406,6 +1548,10 @@ class DockController(QObject):
         if self.drawer.drag_over != over:
             self.drawer.drag_over = over
             self.drawer.update()
+            if over:
+                self.tip.show_text("여기에 놓으면 서랍에 들어가요", self.drawer.rect_global(), 8)
+            else:
+                self.tip.disappear(60)
         slot = self._slot_at(p.x()) if zone.contains(p) and not over else None
         if slot != d["slot"]:
             d["slot"] = slot

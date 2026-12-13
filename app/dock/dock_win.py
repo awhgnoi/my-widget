@@ -90,6 +90,7 @@ class _Api:
         u.PostMessageW.argtypes, u.PostMessageW.restype = [V, UI, c.c_size_t, c.c_ssize_t], B
         u.MonitorFromWindow.argtypes, u.MonitorFromWindow.restype = [V, wt.DWORD], V
         u.GetMonitorInfoW.argtypes, u.GetMonitorInfoW.restype = [V, c.POINTER(MONITORINFO)], B
+        u.SetWindowPos.argtypes, u.SetWindowPos.restype = [V, V, I, I, I, I, UI], B
         u.SystemParametersInfoW.argtypes, u.SystemParametersInfoW.restype = [UI, UI, c.POINTER(RECT), UI], B
         u.PrintWindow.argtypes, u.PrintWindow.restype = [V, V, UI], B
         u.GetDC.argtypes, u.GetDC.restype = [V], V
@@ -278,11 +279,77 @@ def fg_covering(dock_hwnd=0, tiled=True):
         return None                                         # 창 전환 중 잠깐 앞에 오는 시스템 창: 지난 판정을 그대로 둬요
     if covering_from(info, dock_hwnd):
         return True
-    if info.get("shell") or info.get("mine") or not info.get("same_monitor") or not info.get("monitor"):
+    if info.get("mine"):
+        return False
+    if not info.get("same_monitor"):
+        # 앞 창이 다른 모니터에 있어요 (다른 모니터 창을 누르거나 창을 그쪽으로 끄는 중). 이때도 독이 있는 모니터는
+        # 앞 창이 아니라 '그 모니터에 보이는 창들'로 따로 판정해요. 그러지 않으면 전체 화면 창이 그대로 있는데도 독이 올라와요.
+        return monitor_covered(dock_monitor_rect(dock_hwnd), tiled)
+    if info.get("shell") or not info.get("monitor"):
         return False
     if not tiled:
         return False
     return tiled_covering(info["hwnd"], info["monitor"])               # 창 둘 이상을 좌우·상하로 붙여 화면을 채운 경우
+
+
+def dock_monitor_rect(dock_hwnd):
+    """독 창이 있는 모니터의 (왼,위,오른,아래). 못 읽으면 None."""
+    if not IS_WIN or not dock_hwnd:
+        return None
+    try:
+        info = _monitor_of(_api(), dock_hwnd)
+        return info[1] if info else None
+    except Exception as exc:                                # noqa: BLE001
+        _report("독 모니터", exc)
+        return None
+
+
+def rect_covers(r, mon, slack=2):
+    """창 사각형 r 이 모니터 mon 을 (slack px 이내로) 모두 덮는가."""
+    return r[0] <= mon[0] + slack and r[1] <= mon[1] + slack and r[2] >= mon[2] - slack and r[3] >= mon[3] - slack
+
+
+def covered_verdict(wins, mon, tiled=True, min_frac=0.97):
+    """모니터 mon 위의 보이는 보통 창들 wins = [(사각형, 최대화 여부)] 이 모니터를 덮었는가.
+    하나라도 최대화돼 있거나 모니터 전체를 덮으면 True, 아니면 (tiled 일 때) 창 둘 이상이 합쳐서 min_frac 이상 덮으면 True."""
+    if not wins or not mon:
+        return False
+    if any(z or rect_covers(r, mon) for r, z in wins):
+        return True
+    return bool(tiled) and len(wins) >= 2 and tile_cover_fraction([r for r, _z in wins], mon) >= min_frac
+
+
+def monitor_covered(mon, tiled=True):
+    """그 모니터에 지금 보이는 창(최소화·가려진 창·셸 창·이 위젯 자신 제외)이 화면을 덮고 있는가. 앞 창이 어느 모니터에 있든 상관없이 모니터마다 따로 봐요."""
+    if not IS_WIN or not mon:
+        return False
+    try:
+        a = _api()
+        wins = []
+
+        def cb(hwnd, _lp):
+            try:
+                if not hwnd or not _is_app_window(a, hwnd) or a.user32.IsIconic(hwnd):
+                    return True
+                if _text(a.user32.GetClassNameW, hwnd, 256).lower() in SHELL_CLASSES:
+                    return True
+                pid = a.wt.DWORD(0)
+                a.user32.GetWindowThreadProcessId(hwnd, a.ct.byref(pid))
+                if pid.value == os.getpid():
+                    return True
+                rc = a.RECT()
+                a.user32.GetWindowRect(hwnd, a.ct.byref(rc))
+                cx, cy = (rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2
+                if mon[0] <= cx < mon[2] and mon[1] <= cy < mon[3]:
+                    wins.append(((rc.left, rc.top, rc.right, rc.bottom), bool(a.user32.IsZoomed(hwnd))))
+            except Exception:                                    # noqa: BLE001
+                pass
+            return True
+        a.user32.EnumWindows(a.WNDENUMPROC(cb), None)
+        return covered_verdict(wins, mon, tiled)
+    except Exception as exc:                                     # noqa: BLE001
+        _report("모니터 덮임 판정", exc)
+        return False
 
 
 def tile_union_covers(rects, mon, bottom_slack=56, tol=14, grid=(24, 14), min_frac=0.97):
@@ -316,7 +383,7 @@ def tiled_covering(fg_hwnd, mon):
     """보이는 보통 창들(최소화 제외, 앞 창 포함)이 이 모니터를 함께 덮고 있는가. 창이 2개 이상일 때만 의미가 있어요."""
     try:
         a = _api()
-        rects, has_fg = [], False
+        rects = []
 
         def cb(hwnd, _lp):
             try:
@@ -364,7 +431,7 @@ def describe_fg(info):
     r, m = info["rect"], info["monitor"]
     mon = f"{m[0]},{m[1]}~{m[2]},{m[3]}" if m else "읽지 못함"
     why = [n for n, on in (("이 위젯 자신의 창", info["mine"]), ("바탕화면·작업 표시줄 같은 셸 창", info["shell"]),
-                           ("독과 다른 모니터", not info["same_monitor"])) if on]
+                           ("독과 다른 모니터 (독이 있는 모니터는 그 모니터의 창들로 따로 판정)", not info["same_monitor"])) if on]
     return (f"{ntpath.basename(info['exe']) or '(실행 파일 이름 없음)'} / 창 종류 {info['cls']} / 최대화 {'예' if info['zoomed'] else '아니오'}"
             f" / 창 {r[0]},{r[1]}~{r[2]},{r[3]} / 모니터 {mon}" + (" / 판정에서 제외: " + ", ".join(why) if why else ""))
 
@@ -413,14 +480,47 @@ def close_window(hwnd):
 # ───────────── 작업 표시줄 숨기기·되돌리기 ─────────────
 _tb_atexit = []
 _wa_saved = {}                                  # 모니터 → 원래 작업 영역 (left, top, right, bottom)
-_wa_off = False                                 # True 면 작업 영역 넓히기를 멈춤 (작업 표시줄이 계속 다시 뜰 때)
+_wa_off = False                                 # True 면 작업 표시줄과 싸우지 않음 (작업 표시줄이 계속 다시 뜰 때)
+_wa_off_at = 0.0                                # _wa_off 가 켜진 시각 (monotonic)
 _hide_log = []                                  # 작업 표시줄을 다시 숨긴 시각들 (monotonic)
+_grace_until = 0.0                              # 이 시각 전에 다시 숨긴 것은 '반복'으로 세지 않음 (트레이·윈도우 키로 잠깐 뜬 경우)
 WA_LOOP_N, WA_LOOP_SEC = 3, 12.0                # 이 시간 안에 이만큼 다시 숨겼으면 '다시 뜨는 반복'으로 봄
+WA_RETRY_SEC = 90.0                             # 반복 때문에 멈춘 뒤 이 시간이 지나면 한 번 더 숨겨 봐요 (일시적인 일이었을 수 있어서)
+GRACE_SEC = 8.0
+_ab_set_at = 0.0                                # 자동 숨기기를 마지막으로 켠 시각 (너무 자주 다시 켜지 않으려고)
 
 
 def wa_disabled():
-    """작업 영역 넓히기를 멈췄으면 True (작업 표시줄이 2초마다 다시 떠서 깜빡이는 반복을 끊으려고)."""
+    """작업 표시줄이 계속 다시 떠서 숨기기를 멈춘 상태면 True (2초마다 다시 떠서 깜빡이는 반복을 끊으려고)."""
     return _wa_off
+
+
+def note_user_event(sec=GRACE_SEC):
+    """사용자가 트레이를 열거나 윈도우 키를 눌러서 작업 표시줄이 잠깐 뜨는 일이 있다는 표시. 그 직후에 다시 숨긴 것은 '계속 다시 뜸'으로 세지 않아요
+    (예전에는 ^ 를 세 번 누르거나 윈도우 키를 세 번 누르면 '반복'으로 오해해서 숨기기를 멈추고 하단에 검은 띠가 남았어요)."""
+    global _grace_until
+    _grace_until = max(_grace_until, time.monotonic() + float(sec))
+
+
+def work_area_gap():
+    """작업 표시줄이 있는 모니터마다 (모니터 크기 - 작업 영역) 을 구해 가장 큰 값(px)을 돌려줘요. 0 이면 하단·상단에 빈 띠가 없어요. 못 읽으면 -1."""
+    if not IS_WIN:
+        return -1
+    try:
+        a = _api()
+        worst, seen, any_ok = 0, set(), False
+        for h in taskbar_windows():
+            info = _monitor_of(a, h)
+            if info is None or info[0] in seen:
+                continue
+            seen.add(info[0])
+            any_ok = True
+            _mon, full, work = info
+            worst = max(worst, (full[2] - full[0]) - (work[2] - work[0]), (full[3] - full[1]) - (work[3] - work[1]))
+        return worst if any_ok else -1
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 영역 확인", exc)
+        return -1
 
 
 def taskbar_windows():
@@ -522,6 +622,7 @@ def _main_tray(a):
 def taskbar_autohide(on):
     """작업 표시줄의 '자동으로 숨기기'를 켜거나(True) 원래대로 돌려요(False). 이 상태에서는 윈도우가 스스로 작업 영역을
     화면 전체로 두기 때문에 최대화한 창 아래의 검은 띠가 없어져요. 성공하면 True (윈도우가 아니거나 실패하면 False)."""
+    global _ab_set_at
     if not IS_WIN:
         return False
     try:
@@ -533,17 +634,21 @@ def taskbar_autohide(on):
         d.cbSize = a.ct.sizeof(d)
         d.hWnd = h
         if on:
-            if _ab_orig[0] is not None:
-                return True
             st = int(a.shell32.SHAppBarMessage(ABM_GETSTATE, a.ct.byref(d)))
-            _ab_orig[0] = st
+            if _ab_orig[0] is None:
+                _ab_orig[0] = st
             if not st & ABS_AUTOHIDE:
+                now = time.monotonic()
+                if _ab_set_at and now - _ab_set_at < 30.0:       # 방금 켰는데 아직 반영이 안 된 것일 수 있어요: 너무 자주 다시 켜지 않아요
+                    return True
+                _ab_set_at = now
                 d.lParam = st | ABS_AUTOHIDE
                 a.shell32.SHAppBarMessage(ABM_SETSTATE, a.ct.byref(d))
             return True
         if _ab_orig[0] is None:
             return False
         st, _ab_orig[0] = _ab_orig[0], None
+        _ab_set_at = 0.0                                     # 되돌렸으니 다음에 다시 켜는 것은 '반복'이 아니라 새 요청이에요
         d.lParam = st
         a.shell32.SHAppBarMessage(ABM_SETSTATE, a.ct.byref(d))
         return True
@@ -561,35 +666,42 @@ def set_taskbar_visible(visible):
         return 0
     try:
         a = _api()
-        global _wa_off
+        global _wa_off, _wa_off_at
+        now = time.monotonic()
+        if not visible and _wa_off and now - _wa_off_at >= WA_RETRY_SEC:
+            _wa_off, _wa_off_at = False, 0.0                # 멈춘 지 한참 지났어요: 일시적인 일이었을 수 있으니 한 번 더 숨겨 봐요
+            del _hide_log[:]
         changed = 0
         for h in taskbar_windows():
             shown = bool(a.user32.IsWindowVisible(h))
             if visible and not shown:
                 a.user32.ShowWindow(h, SW_SHOWNA)
                 changed += 1
-            elif not visible and shown:
+            elif not visible and shown and not _wa_off:     # 계속 다시 떠서 멈춘 동안에는 다시 숨기지 않아요 (깜빡임 방지)
                 a.user32.ShowWindow(h, SW_HIDE)
                 changed += 1
         if visible:
-            _wa_off = False
+            _wa_off, _wa_off_at = False, 0.0
             del _hide_log[:]
             taskbar_autohide(False)
             restore_work_area()
         else:
-            auto = (not _wa_off) and taskbar_autohide(True)
-            if changed:
-                import time as _t
-                now = _t.monotonic()
-                _hide_log.append(now)
-                _hide_log[:] = [t for t in _hide_log if now - t <= WA_LOOP_SEC]
-                if len(_hide_log) >= WA_LOOP_N and not _wa_off:
-                    _wa_off = True                          # 숨길 때마다 다시 뜬다 → 작업 영역 넓히기·자동 숨기기가 원인일 수 있어 멈춤
-                    auto = False
-                    taskbar_autohide(False)
-                    restore_work_area()
-            if not _wa_off and not auto:
-                expand_work_area()                          # 탐색기가 작업 영역을 다시 줄여 놓았어도 2초 점검 때 다시 넓혀요
+            auto = False
+            if not _wa_off:
+                auto = taskbar_autohide(True)
+                if changed and now >= _grace_until:         # 트레이·윈도우 키 때문에 잠깐 뜬 것은 세지 않아요
+                    _hide_log.append(now)
+                    _hide_log[:] = [t for t in _hide_log if now - t <= WA_LOOP_SEC]
+                    if len(_hide_log) >= WA_LOOP_N:
+                        _wa_off, _wa_off_at = True, now     # 숨길 때마다 다시 뜬다 → 더 싸우지 않고 멈춰요
+                        if not auto:                        # 자동 숨기기를 못 켰다면 하단에 띠가 남지 않도록 작업 표시줄을 보이게 되돌려요
+                            restore_work_area()
+                            for h in taskbar_windows():
+                                if not a.user32.IsWindowVisible(h):
+                                    a.user32.ShowWindow(h, SW_SHOWNA)
+                        # 자동 숨기기가 켜져 있다면 그대로 둬요: 그 상태에서는 윈도우가 작업 영역을 화면 전체로 두기 때문에 띠가 생기지 않아요
+            if not _wa_off:
+                expand_work_area()                          # 작업 영역이 줄어 있으면 (자동 숨기기 여부와 상관없이) 2초 점검 때마다 모니터 전체로 넓혀요
             if not _tb_atexit:
                 _tb_atexit.append(True)
                 atexit.register(set_taskbar_visible, True)
@@ -897,7 +1009,7 @@ def type_backtick():
         return False
 
 
-def install_key_hook(on_win, on_backtick=None):                 # on_win("down"|"cancel"|"up"), on_backtick(True)=눌림, on_backtick(False)=뗌
+def install_key_hook(on_win, on_backtick=None):                 # on_win("down"|"cancel"|"tap"|"up"), on_backtick(True)=눌림, on_backtick(False)=뗌
     """윈도우 키: 시작 메뉴는 열리지 않게 하고 on_win(상태)만 불러요 (길게 누르는지는 부르는 쪽이 재요). ` 키 단독 입력은 on_backtick() 을 부르고 그 키는 막아요. 성공하면 True.
     키를 기록하지 않고, 윈도우 키·` 키 여부와 '다른 키가 눌렸는지'만 봐요. 콜백은 빨리 끝나야 해요 (오래 걸리면 윈도우가 훅을 건너뛰어요)."""
     if not IS_WIN or _hook:
@@ -918,7 +1030,7 @@ def install_key_hook(on_win, on_backtick=None):                 # on_win("down"|
                                 if act == "win_tap":
                                     u.keybd_event(VK_MASK, 0, 0, KEY_TAG)
                                     u.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, KEY_TAG)
-                                on_win({"win_tap": "up"}.get(act, act[4:]))
+                                on_win(act[4:])                                   # "down" · "cancel"(다른 키가 눌림) · "tap"(다른 키 없이 뗌) · "up"(조합 뒤에 뗌)
                             elif act in ("bt_down", "bt_up"):
                                 on_backtick(act == "bt_down")
                             if eat:
@@ -993,4 +1105,48 @@ def press_enter():
         return True
     except Exception as exc:                                # noqa: BLE001
         _report("Enter", exc)
+        return False
+
+
+TRAY_FLYOUT_CLASSES = ("toplevelwindowforoverflowxamlisland", "notifyiconoverflowwindow")      # 윈도우 11 · 윈도우 10 의 '숨겨진 아이콘' 창
+SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
+
+
+def find_tray_flyout():
+    """지금 열려 있는 '숨겨진 아이콘' 창의 (hwnd, (왼,위,오른,아래)). 닫혀 있거나 못 찾으면 None. 화면에 보이는 것만 찾아요 (가려진·크기 없는 창 제외)."""
+    if not IS_WIN:
+        return None
+    try:
+        a = _api()
+        found = []
+
+        def cb(hwnd, _lp):
+            try:
+                if _text(a.user32.GetClassNameW, hwnd, 128).lower() not in TRAY_FLYOUT_CLASSES or not a.user32.IsWindowVisible(hwnd):
+                    return True
+                cloaked = a.wt.DWORD(0)
+                if a.dwm.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, a.ct.byref(cloaked), 4) == 0 and cloaked.value:
+                    return True
+                rc = a.RECT()
+                a.user32.GetWindowRect(hwnd, a.ct.byref(rc))
+                if rc.right - rc.left >= 24 and rc.bottom - rc.top >= 24:
+                    found.append((int(hwnd), (rc.left, rc.top, rc.right, rc.bottom)))
+            except Exception:                               # noqa: BLE001
+                pass
+            return True
+        a.user32.EnumWindows(a.WNDENUMPROC(cb), None)
+        return found[0] if found else None
+    except Exception as exc:                                # noqa: BLE001
+        _report("숨겨진 아이콘 창 찾기", exc)
+        return None
+
+
+def move_window(hwnd, x, y):
+    """창의 왼쪽 위를 (x, y) 로 옮겨요 (크기·앞뒤 순서·활성 상태는 그대로). 성공하면 True."""
+    if not IS_WIN or not hwnd:
+        return False
+    try:
+        return bool(_api().user32.SetWindowPos(hwnd, None, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+    except Exception as exc:                                # noqa: BLE001
+        _report("창 옮기기", exc)
         return False

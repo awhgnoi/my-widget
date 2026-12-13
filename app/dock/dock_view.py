@@ -10,27 +10,30 @@ from PySide6.QtWidgets import QWidget
 
 import dock_icons as DI
 import dock_model as M
-from setwindow import paint_shadow
+import glass as GL
 from theme import T
 from vbase import draw_text, font, with_alpha
 
-SH, HEAD, TAB_H, BOT = 24.0, 40.0, 0.0, 12.0           # 그림자 여백, 확대된 아이콘이 튀어나올 위쪽 여백, (예전 아래쪽 손잡이 칸: 손잡이를 판 위쪽으로 옮겨서 0), 아래 여백 (단위)
+SH, HEAD, TAB_H = GL.SHADOW_SPREAD, 40.0, 0.0           # 그림자 번지는 폭(양옆·위 여백), 확대된 아이콘이 튀어나올 위쪽 여백, (예전 아래쪽 손잡이 칸: 손잡이를 판 위쪽으로 옮겨서 0) (단위)
+BOT = round(SH * (1.0 + GL.SHADOW_DY) + 1.0)           # 아래 여백 = 그림자가 아래로 내려앉는 거리까지 (여기서 잘리면 그림자 끝이 일자로 보여요)
 TILE_KEYS = ("dl", "memo", "calc", "clock")
 
 
 def palette():
+    """독과 팝업의 색. 판 바탕은 위젯과 같은 우윳빛(T.panel_bg)이고, 글자 많은 팝업은 조금 덜 비치게 해요."""
+    pop = GL.panel_color(24)
     if T.dark:
-        return {"pill": QColor(40, 40, 52, 222), "border": QColor(255, 255, 255, 46), "hi": QColor(255, 255, 255, 22),
+        return {"pill": QColor(T.panel_bg), "border": QColor(255, 255, 255, 46), "hi": QColor(255, 255, 255, 22),
                 "tile": QColor(255, 255, 255, 26), "tile_hot": QColor(255, 255, 255, 54), "tile_edge": QColor(255, 255, 255, 30),
                 "text": QColor("#ffffff"), "sub": QColor("#c9cbd6"), "sep": QColor(255, 255, 255, 56), "dot": QColor(255, 255, 255, 225),
-                "tab": QColor(40, 40, 52, 170), "tab_hot": QColor(70, 70, 90, 215), "chev": QColor(255, 255, 255, 215),
-                "popup": QColor(36, 37, 48, 236), "popup_edge": QColor(255, 255, 255, 38), "card": QColor(255, 255, 255, 22),
+                "tab": QColor(66, 64, 70, 196), "tab_hot": QColor(96, 94, 102, 228), "chev": QColor(255, 255, 255, 215),
+                "popup": pop, "popup_edge": QColor(255, 255, 255, 38), "card": QColor(255, 255, 255, 22),
                 "card_hot": QColor(255, 255, 255, 40), "accent": QColor("#0a84ff"), "danger": QColor("#c42b1c"), "warn": QColor("#fca5a5")}
-    return {"pill": QColor(250, 248, 245, 232), "border": QColor(255, 255, 255, 210), "hi": QColor(255, 255, 255, 120),
+    return {"pill": QColor(T.panel_bg), "border": QColor(255, 255, 255, 210), "hi": QColor(255, 255, 255, 120),
             "tile": QColor(0, 0, 0, 16), "tile_hot": QColor(0, 0, 0, 36), "tile_edge": QColor(0, 0, 0, 20),
             "text": QColor("#111827"), "sub": QColor("#6b7280"), "sep": QColor(0, 0, 0, 50), "dot": QColor(0, 0, 0, 170),
-            "tab": QColor(250, 248, 245, 190), "tab_hot": QColor(255, 255, 255, 235), "chev": QColor(0, 0, 0, 170),
-            "popup": QColor(252, 250, 247, 240), "popup_edge": QColor(0, 0, 0, 34), "card": QColor(0, 0, 0, 14),
+            "tab": QColor(250, 248, 245, 200), "tab_hot": QColor(255, 255, 255, 238), "chev": QColor(0, 0, 0, 170),
+            "popup": pop, "popup_edge": QColor(0, 0, 0, 34), "card": QColor(0, 0, 0, 14),
             "card_hot": QColor(0, 0, 0, 30), "accent": QColor("#0a84ff"), "danger": QColor("#c42b1c"), "warn": QColor("#dc2626")}
 
 
@@ -49,7 +52,6 @@ class DockView(QWidget):
         self.press = None
         self.dragging = False
         self.now = datetime.now()
-        self.stack_max = 2
         self.flip = False                               # True 면 위아래를 뒤집어 그려요 (독이 화면 위쪽에 있을 때: 아이콘은 아래로 커지고 손잡이·서랍은 아래쪽)
         self.clock_pct, self.shadow_pct = 130, 45          # 시계 글자 크기(%), 아이콘 그림자 세기(0~100)
         self.moving = False
@@ -230,17 +232,8 @@ class DockView(QWidget):
         x0 = self.origin_x(L)
         py = self.pill_y()
         pill = QRectF(x0, py, L["width"], L["pill_h"])
-        rad = min(28 * ue, pill.height() / 2)
-        paint_shadow(p, pill, rad, SH * ue * 0.9, T.shadow / 255.0 * 0.8, SH * ue * 0.25)
-        path = QPainterPath()
-        path.addRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
-        p.fillPath(path, P["pill"])
-        g = QLinearGradient(0, pill.top(), 0, pill.bottom())
-        g.setColorAt(0.0, P["hi"])
-        g.setColorAt(0.55, with_alpha(P["hi"], 0))
-        p.fillPath(path, g)
-        p.setPen(QPen(P["border"], 1))
-        p.drawPath(path)
+        rad = self.pill_radius(pill.height())
+        GL.paint_glass(p, pill, rad, QRectF(self.rect()), SH * ue)                # 위젯과 같은 재료: 우윳빛 판 + 유리 결 + 두께 테두리 + 바깥으로만 깔리는 그림자
         top = py + M.PAD * ue
         icon_bottom = top + M.IC * ue
         for sx in L["seps"]:                                           # 구분선
@@ -257,6 +250,9 @@ class DockView(QWidget):
                 self._icon(p, P, it, L, x0, icon_bottom)
         p.end()
 
+    def pill_radius(self, h):
+        return min(GL.R_PILL * self.ue, h / 2.0)
+
     def _icon(self, p, P, it, L, x0, icon_bottom):
         ue = self.ue
         key = it["key"]
@@ -270,30 +266,32 @@ class DockView(QWidget):
         k = s / base
         lift = (k - 1.0) * M.LIFT * ue
         cx = x0 + rx + s / 2.0
-        by = icon_bottom - lift                                        # 아이콘 아래 끝
         a = max(0.0, min(1.0, st["a"])) * (0.35 if it.get("dim") else 1.0)
         px = max(16, math.ceil(M.IC * ue * M.MAG[0] * self.ctl.dpr))
-        n_win = int(it.get("n") or 0)
-        layers = M.stack_layers(n_win, self.stack_max) if n_win >= 2 else [(0.0, 0.0, 1.0, False)]
         inset = s * 0.05
-        by = self._pill_y_n() + (M.PAD + M.IC) * ue - lift             # 정상 배치 기준 아이콘 아래 끝 (뒤집을 때는 아래에서 _m 으로 뒤집어요)
+        base_y = self._pill_y_n() + (M.PAD + M.IC) * ue                # 정상 배치 기준 아이콘 아래 끝 (뒤집을 때는 아래에서 _m 으로 뒤집어요)
+        by = base_y - lift
         sh_k = max(0.0, min(1.0, self.shadow_pct / 100.0))
-        for dx, dy, op, dimmed in layers:
-            pm = (self.ctl.bank.dim if dimmed else self.ctl.bank.big)(key, it["name"], it["path"], px)
-            rect = self._m(QRectF(cx - s / 2 + inset + dx * ue * k, by - s + inset + dy * ue * k, s - 2 * inset, s - 2 * inset))
-            if sh_k > 0.0 and not dimmed:                                  # 아이콘 뒤 그림자 (살짝 아래로 번진 부드러운 그림자)
-                spx = self.ctl.bank.shadow(key, pm)
-                if spx is not None:
-                    g = rect.width() * DI.SHADOW_PAD
-                    p.setOpacity(min(1.0, a * op * sh_k * 1.15))
-                    p.drawPixmap(rect.adjusted(-g, -g, g, g), spx, QRectF(spx.rect()))
-            p.setOpacity(a * op)
-            p.drawPixmap(rect, pm, QRectF(pm.rect()))
+        pm = self.ctl.bank.big(key, it["name"], it["path"], px)
+        rect = self._m(QRectF(cx - s / 2 + inset, by - s + inset, s - 2 * inset, s - 2 * inset))
+        if sh_k > 0.0:                                                 # 아이콘 뒤 그림자 (살짝 아래로 번진 부드러운 그림자)
+            spx = self.ctl.bank.shadow(key, pm)
+            if spx is not None:
+                g = rect.width() * DI.SHADOW_PAD
+                p.setOpacity(min(1.0, a * sh_k * 1.15))
+                p.drawPixmap(rect.adjusted(-g, -g, g, g), spx, QRectF(spx.rect()))
+        p.setOpacity(a)
+        p.drawPixmap(rect, pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
-        if n_win > 0:                                                  # 열려 있음 표시 (아래 점)
+        n_dot = M.run_dots(it.get("n"))                                # 열려 있음 표시: 창 하나면 점 하나, 둘 이상이면 점 둘 (아이콘을 겹쳐 그리지 않아요)
+        if n_dot:
+            dr = 2.0 * ue if n_dot == 1 else 1.8 * ue
+            gap = 3.4 * ue
+            ys = self._m(QRectF(0, base_y + 6 * ue, 1, 0)).top()       # 아이콘 바닥선 쪽(뒤집힌 독은 위쪽) 여백의 한가운데
             p.setPen(Qt.NoPen)
             p.setBrush(with_alpha(P["dot"], 255 * max(0.0, min(1.0, st["a"]))))
-            p.drawEllipse(QPointF(cx, icon_bottom + 6 * ue), 2.0 * ue, 2.0 * ue)
+            for j in range(n_dot):
+                p.drawEllipse(QPointF(x0 + (st["x"] if st["x"] is not None else L["icons"][i][0]) + base / 2.0 + (j - (n_dot - 1) / 2.0) * 2 * gap, ys), dr, dr)
 
     def _tile(self, p, P, name, r):
         ue = self.ue
@@ -304,11 +302,11 @@ class DockView(QWidget):
             p.setBrush(P["tile_hot"] if hot else P["tile"])
             if pressed:
                 p.setBrush(with_alpha(P["tile_hot"], 110))
-            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 15 * ue, 15 * ue)
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), GL.R_CARD * ue, GL.R_CARD * ue)
         elif hot:
             p.setPen(Qt.NoPen)
             p.setBrush(P["tile"])
-            p.drawRoundedRect(r, 15 * ue, 15 * ue)
+            p.drawRoundedRect(r, GL.R_CARD * ue, GL.R_CARD * ue)
         if name == "dl":
             self._folder(p, r.center(), 46 * ue)
         elif name == "memo":
@@ -423,17 +421,19 @@ class DockView(QWidget):
 
     # ───────────── 마우스 ─────────────
     def update_mask(self):
-        """가만히 있을 때는 판 위쪽의 투명한 칸(확대된 아이콘이 올라올 자리)이 마우스를 막지 않게 창 모양을 잘라 둬요."""
+        """가만히 있을 때는 판 위쪽의 투명한 칸(확대된 아이콘이 올라올 자리)이 마우스를 막지 않게 창 모양을 잘라 둬요.
+        그림자가 번지는 폭만큼은 남겨서, 그림자 끝이 일자로 잘려 보이지 않게 해요."""
         ue = self.ue
         active = self.hover is not None or self.dragging or self.press is not None or self.timer.isActive() or self.moving
+        reach = math.ceil(SH * ue) + 1
         if self.flip:                                                      # 뒤집힌 독: 판 아래쪽의 빈 칸을 잘라요
-            bot = self.height() if active else min(self.height(), int(self.pill_y() + (M.IC + 2 * M.PAD) * ue + 16 * ue))
+            bot = self.height() if active else min(self.height(), int(math.ceil(self.pill_y() + (M.IC + 2 * M.PAD) * ue)) + reach + math.ceil(SH * GL.SHADOW_DY * ue))
             key = (0, self.width(), bot)
             if key != self._mask_key:
                 self._mask_key = key
                 self.setMask(QRegion(0, 0, self.width(), max(1, bot)))
             return
-        top = 0 if active else max(0, int(self.pill_y() - 16 * ue))
+        top = 0 if active else max(0, int(self.pill_y() - reach))
         key = (top, self.width(), self.height())
         if key != self._mask_key:
             self._mask_key = key

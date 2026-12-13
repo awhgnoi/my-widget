@@ -14,8 +14,6 @@ SEP_BOX = 9.0                   # 구분선 칸 (선 1 + 양옆 4)
 TILE_W = {"dl": 54.0, "memo": 100.0, "calc": 100.0, "clock": 128.0}
 MAG = (1.42, 1.18, 1.06, 1.0)   # 마우스가 올라간 아이콘(0)과 옆(1, 2, 3칸 이상)의 확대 배율
 LIFT = 14.0                     # 확대될 때 위로 더 뜨는 정도 (배율 1 당)
-STACK_STEP = 6.0                # 창이 여럿일 때 뒤 아이콘이 우상향으로 비켜난 거리
-STACK_OP = (1.0, 0.75, 0.5)
 SMALL = 0.6                     # 서랍 안 작은 아이콘 배율
 BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe", "whale.exe", "vivaldi.exe", "opera.exe"}   # 한 프로그램이 '앱 창'을 여러 개 가질 수 있는 것들
 PROXY_EXES = {"chrome_proxy.exe": "chrome.exe", "msedge_proxy.exe": "msedge.exe"}   # 크롬·엣지가 '앱으로 설치'한 바로가기가 부르는 실행 파일 (실제 창은 chrome.exe, msedge.exe 에서 열려요)
@@ -290,10 +288,10 @@ def fit_scale(width, screen_w, edge=10, max_pct=100):
     return min(1.0, avail / max(1.0, width))
 
 
-def stack_layers(n_windows, stack_max=2):
-    """창이 여럿이면 뒤쪽 아이콘이 우상향으로 겹쳐 보여요. [(dx, dy, 투명도, 어둡게?)…] 뒤에 있는 것부터 그려요."""
-    n = max(1, min(int(n_windows), int(stack_max)))
-    return [(i * STACK_STEP, -i * STACK_STEP, STACK_OP[min(i, len(STACK_OP) - 1)], i > 0) for i in range(n - 1, -1, -1)]
+def run_dots(n_windows):
+    """아이콘 아래 '열려 있음' 점 개수: 창이 없으면 0, 하나면 1, 둘 이상이면 2 (아이콘을 겹쳐 그리지 않아요)."""
+    n = int(n_windows or 0)
+    return 0 if n <= 0 else (1 if n == 1 else 2)
 
 
 def clamp_left(center, width, lo, hi, edge=10):
@@ -302,12 +300,42 @@ def clamp_left(center, width, lo, hi, edge=10):
     return max(lo + edge, min(hi - edge - width, left))
 
 
+def flyout_pos(fly, bar, gap, scr, center_x=None, edge=8):
+    """윈도우의 '숨겨진 아이콘' 창 fly=(왼,위,오른,아래) 를 상태 막대 bar=(왼,위,오른,아래) 의 ^ 단추 쪽으로 옮길 때의 왼쪽 위 자리 (x, y).
+    막대가 화면 아래쪽 절반에 있으면 막대 위로 gap 만큼 띄우고, 위쪽 절반이면 막대 아래에 놓아요.
+    가로는 center_x(^ 단추의 가운데)에 맞추되 막대의 오른쪽 끝을 넘지 않고, 화면 scr=(왼,위,오른,아래) 안에 edge 만큼 떨어져 들어오게 해요."""
+    fw, fh = fly[2] - fly[0], fly[3] - fly[1]
+    cx = (bar[0] + bar[2]) / 2.0 if center_x is None else center_x
+    x = min(cx - fw / 2.0, bar[2] - fw)
+    x = max(scr[0] + edge, min(x, scr[2] - edge - fw))
+    below = (bar[1] + bar[3]) / 2.0 < (scr[1] + scr[3]) / 2.0
+    y = bar[3] + gap if below else bar[1] - gap - fh
+    y = max(scr[1] + edge, min(y, scr[3] - edge - fh))
+    return round(x), round(y)
+
+
 def drop_index(xs, x):
     """끌고 있는 아이콘을 x 에서 놓으면 들어갈 자리 번호. xs = 현재 아이콘들의 가운데 x 목록."""
     for i, cx in enumerate(xs):
         if x < cx:
             return i
     return len(xs)
+
+
+# ───────────── 달력 (시계 칸을 누르면 뜨는 작은 달력) ─────────────
+def month_grid(year, month, week_start=0):
+    """그 달을 담는 6주 × 7일 날짜 표 (datetime.date). week_start: 0 = 일요일부터, 1 = 월요일부터. 앞뒤 달의 날짜도 채워져요."""
+    from datetime import date, timedelta
+    first = date(int(year), int(month), 1)
+    back = first.weekday() if int(week_start) == 1 else (first.weekday() + 1) % 7
+    start = first - timedelta(days=back)
+    return [[start + timedelta(days=r * 7 + c) for c in range(7)] for r in range(6)]
+
+
+def shift_month(year, month, delta):
+    """(year, month) 에서 delta 달 뒤(음수면 앞)의 (year, month)."""
+    m = int(year) * 12 + (int(month) - 1) + int(delta)
+    return m // 12, m % 12 + 1
 
 
 # ───────────── 알림·표시용 글 ─────────────
