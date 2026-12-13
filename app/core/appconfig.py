@@ -42,10 +42,10 @@ DEFAULT_CONFIG = {
         {"name": "회사", "query": "서울 서초구 양재동", "lat": None, "lon": None},
         {"name": "집", "query": "서울 동대문구 휘경동", "lat": None, "lon": None},
     ],
-    # 해상도별 설정 (키 = "가로x세로"). scale "auto" = 화면의 긴 쪽 / 1920 (세로 모니터도 같은 크기로 보이게). side = right/left (위젯을 붙일 쪽)
+    # 해상도별 설정 (키 = "가로x세로"). scale "auto" = 화면의 긴 쪽 / 1920 (세로 모니터도 같은 크기로 보이게). side = right/left (위젯을 붙일 쪽). valign = center(박스가 쓰는 줄을 화면 세로 가운데에) / top(위 여백 margin_top 만큼 띄워 위에 붙임)
     "profiles": {
-        "1920x1080": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0},
-        "2560x1440": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 1},
+        "1920x1080": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0, "valign": "center"},
+        "2560x1440": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 1, "valign": "center"},
     },
     "app_paths": {"music": "", "calendar": ""},   # 크롬 앱 바로가기(.lnk) 경로. 비우면 웹 주소를 열어요
     "apps": [
@@ -60,7 +60,7 @@ DEFAULT_CONFIG = {
     "backup_keep": 10,
     "airpods": {"on": True, "anim": True, "spin": "once", "place": "top_center", "hold_sec": 6.0, "min_rssi": -70, "cooldown_sec": 60},   # 에어팟 팝업: 켜기, 위치, 머무는 시간, 신호 세기 기준(클수록 가까워야 함), 다시 띄우기까지 최소 간격(초)
     "hover": {"clock": {"on": True, "w": 2, "h": 2}, "bt": {"on": True, "w": 2, "h": 3}, "dwell_ms": 120, "corner_px": 14},   # 마우스를 올리면 나타나는 팝업: 위쪽 가운데=시계, 오른쪽 아래 모서리=배터리 (w,h 는 칸 수)
-    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6},   # 독(화면 아래 가운데 앱 막대): 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
+    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "win_search": True, "widget_key": True, "status_bar": True, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6},   # 독(화면 아래 가운데 앱 막대): 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 검색창 열기, ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
     "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "place": "top_center", "size_pct": 100,
                 "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "exit": "fade", "fade_ms": 600},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms), 위치, 크기(%)
 }
@@ -134,6 +134,8 @@ def _fix_profiles(cfg):
         if not isinstance(prof, dict):
             del profs[key]
             continue
+        if prof.get("valign") not in (None, "top", "center"):
+            del prof["valign"]
         for name in ("margin_right", "margin_top"):
             if name in prof:
                 if _is_num(prof[name]):

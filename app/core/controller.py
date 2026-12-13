@@ -118,7 +118,7 @@ class Controller(QObject):
         self.minfo, self.thumb = {}, None
         self.media.info.connect(self.on_media)
         self.geocoded.connect(self.on_geocoded)
-        self.geo = compute_geo(cfg)
+        self.geo = compute_geo(cfg, self.used_rows())
         self.place_idx = self.default_place()
         self.todo_alert = TodoAlertPopup()             # 할 일 시간 알림 (시계 알림 자리에 내려와 진동)
         self.chime = ChimePopup()                     # 정시 알림 (오른쪽 아래에서 올라와요)
@@ -181,6 +181,17 @@ class Controller(QObject):
         i = self.cfg.get("profiles", {}).get(self.geo.key, {}).get("default_place", 0)
         return i if 0 <= i < len(self.cfg["places"]) else 0
 
+    def used_rows(self, cfg=None):
+        """처음 보이는 세트(홈 세트)의 박스들이 실제로 쓰는 격자 줄 범위 (위 줄, 끝 다음 줄). 없으면 None. 세로 가운데 배치에 써요."""
+        try:
+            cfg = cfg or self.cfg
+            sets = [n for n in ("simple", "full") if cfg["sets"].get(n)]
+            home = cfg["home_set"] if cfg.get("home_set") in sets else (sets[0] if sets else None)
+            bb = LS.bbox(self.layouts[home]) if home else None
+            return (bb[1], bb[3]) if bb else None
+        except Exception:                                  # noqa: BLE001
+            return None
+
     def build_windows(self):
         was = self.shown
         for w in self.windows.values():
@@ -190,7 +201,7 @@ class Controller(QObject):
             h.hide()
             h.deleteLater()
         self.views = {k: [] for k in LS.IDS}
-        self.geo = compute_geo(self.cfg)
+        self.geo = compute_geo(self.cfg, self.used_rows())
         self.windows = {n: SetWindow(self, n) for n in self.enabled_sets()}
         self.hovers = {k: HoverPopup(self, k, self.cfg.get("hover", {}).get(k, {})) for k in SPOTS
                        if self.cfg.get("hover", {}).get(k, {}).get("on", True)}
@@ -980,6 +991,19 @@ class Controller(QObject):
         if res.get("status") != "updated":
             self.notify("업데이트", res.get("msg", ""))
 
+    def toggle_by_key(self):
+        """` 키: 위젯(오른쪽 위젯 판)이 떠 있으면 닫고, 없으면 기본 세트를 고정해서 열어요."""
+        if self.editor:
+            return
+        home = self.home()
+        if home is None:
+            return
+        if self.shown is not None or self.pinned:
+            self.pinned = None
+            self.last_active = 0.0                  # 마우스가 위젯 밖이면 바로 닫혀요
+        else:
+            self.pinned = home
+
     def toggle_pin(self, name):
         if name not in self.windows:
             self.notify("위젯", f"{SET_LABEL[name]} 위젯이 꺼져 있어요 (설정 > 일반).")
@@ -1088,7 +1112,7 @@ class Controller(QObject):
         if (LS.COLS, LS.ROWS) != old_grid:                 # 격자 칸 수가 바뀌면 박스를 새 격자에 맞춰 저장해요
             self.layouts = {k: LS.normalize(LS.fit_pages(v)) for k, v in self.layouts.items()}
             LS.save_layouts(self.layouts)
-        self.geo = compute_geo(cfg)
+        self.geo = compute_geo(cfg, self.used_rows(cfg))
         self.place_idx = min(self.place_idx, max(0, len(cfg["places"]) - 1))
         if self.pinned not in self.enabled_sets():
             self.pinned = None

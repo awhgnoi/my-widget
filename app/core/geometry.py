@@ -10,13 +10,14 @@ import layout_store as LS
 Geo = namedtuple("Geo", "screen scale cw rh g x0 y0 key side", defaults=("right",))
 
 
-def compute_geo(cfg):
+def compute_geo(cfg, rows=None):
+    """rows = 위젯 박스가 실제로 쓰는 격자 줄 범위 (위 줄, 끝 다음 줄). 세로 위치가 '가운데'면 이 범위가 화면 세로 가운데 오도록 해요."""
     screens = QApplication.screens()
     i = cfg.get("monitor", -1)
     screen = screens[i] if 0 <= i < len(screens) else QApplication.primaryScreen()
     sg = screen.geometry()
     key = f"{sg.width()}x{sg.height()}"
-    prof = {"margin_right": 20, "margin_top": 40, "scale": "auto", "side": "right"}
+    prof = {"margin_right": 20, "margin_top": 40, "scale": "auto", "side": "right", "valign": "center"}
     prof.update(cfg.get("profiles", {}).get(key, {}))
     auto = max(sg.width(), sg.height()) / 1920.0                # 긴 쪽 기준: 세로로 돌린 모니터도 같은 크기로 보여요
     try:
@@ -34,7 +35,13 @@ def compute_geo(cfg):
         x0 = round(prof["margin_right"])                       # 왼쪽에 붙이기 (여백 = 왼쪽 가장자리에서)
     else:
         x0 = sg.width() - round(prof["margin_right"]) - gw     # 화면 안쪽 좌표
-    return Geo(screen, s, cw, rh, g, x0, round(prof["margin_top"]), key, "left" if prof.get("side") == "left" else "right")
+    y0 = round(prof["margin_top"])                            # 세로 위치가 '위쪽에 붙임'(top) 이면 위 여백 그대로
+    if prof.get("valign") == "center" and rows:
+        pitch = rh + g
+        block = (rows[1] - rows[0]) * pitch - g               # 박스가 실제로 쓰는 줄들의 높이
+        top = max(8, (sg.height() - block) // 2)             # 화면 가운데에서 그 높이의 절반만큼 위
+        y0 = top - rows[0] * pitch                            # 격자 맨 위 줄의 자리 (쓰지 않는 위쪽 줄이 있으면 화면 밖일 수도 있어요)
+    return Geo(screen, s, cw, rh, g, x0, y0, key, "left" if prof.get("side") == "left" else "right")
 
 
 def cell_rect(geo, c, r, w, h):
