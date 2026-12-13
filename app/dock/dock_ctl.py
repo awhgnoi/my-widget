@@ -151,9 +151,12 @@ class DockController(QObject):
         want = bool(self.conf().get("hide_taskbar", True)) and W.IS_WIN
         wins = W.taskbar_windows() if want else []
         if want and wins:
+            was_off = W.wa_disabled()
             n = W.set_taskbar_visible(False)
             if n:
                 self.note(f"작업 표시줄 숨김 ({n}개)")
+            if W.wa_disabled() and not was_off:
+                self.note("작업 표시줄이 계속 다시 떠서 '작업 영역 넓히기'를 멈춤 (깜빡임 방지, 하단에 빈 띠가 남을 수 있음)")
             hidden = True
         else:
             hidden = False

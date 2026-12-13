@@ -321,6 +321,14 @@ def close_window(hwnd):
 # ───────────── 작업 표시줄 숨기기·되돌리기 ─────────────
 _tb_atexit = []
 _wa_saved = {}                                  # 모니터 → 원래 작업 영역 (left, top, right, bottom)
+_wa_off = False                                 # True 면 작업 영역 넓히기를 멈춤 (작업 표시줄이 계속 다시 뜰 때)
+_hide_log = []                                  # 작업 표시줄을 다시 숨긴 시각들 (monotonic)
+WA_LOOP_N, WA_LOOP_SEC = 3, 12.0                # 이 시간 안에 이만큼 다시 숨겼으면 '다시 뜨는 반복'으로 봄
+
+
+def wa_disabled():
+    """작업 영역 넓히기를 멈췄으면 True (작업 표시줄이 2초마다 다시 떠서 깜빡이는 반복을 끊으려고)."""
+    return _wa_off
 
 
 def taskbar_windows():
@@ -417,6 +425,7 @@ def set_taskbar_visible(visible):
         return 0
     try:
         a = _api()
+        global _wa_off
         changed = 0
         for h in taskbar_windows():
             shown = bool(a.user32.IsWindowVisible(h))
@@ -427,9 +436,20 @@ def set_taskbar_visible(visible):
                 a.user32.ShowWindow(h, SW_HIDE)
                 changed += 1
         if visible:
+            _wa_off = False
+            del _hide_log[:]
             restore_work_area()
         else:
-            expand_work_area()                              # 탐색기가 작업 영역을 다시 줄여 놓았어도 2초 점검 때 다시 넓혀요
+            if changed:
+                import time as _t
+                now = _t.monotonic()
+                _hide_log.append(now)
+                _hide_log[:] = [t for t in _hide_log if now - t <= WA_LOOP_SEC]
+                if len(_hide_log) >= WA_LOOP_N and not _wa_off:
+                    _wa_off = True                          # 숨길 때마다 다시 뜬다 → 작업 영역 넓히기가 원인일 수 있어 멈춤
+                    restore_work_area()
+            if not _wa_off:
+                expand_work_area()                          # 탐색기가 작업 영역을 다시 줄여 놓았어도 2초 점검 때 다시 넓혀요
             if not _tb_atexit:
                 _tb_atexit.append(True)
                 atexit.register(set_taskbar_visible, True)
