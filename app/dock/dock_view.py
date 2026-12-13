@@ -49,6 +49,9 @@ class DockView(QWidget):
         self.dragging = False
         self.now = datetime.now()
         self.stack_max = 2
+        self.flip = False                               # True 면 위아래를 뒤집어 그려요 (독이 화면 위쪽에 있을 때: 아이콘은 아래로 커지고 손잡이·서랍은 아래쪽)
+        self.clock_pct, self.shadow_pct = 130, 45          # 시계 글자 크기(%), 아이콘 그림자 세기(0~100)
+        self.moving = False
         self.clock = QElapsedTimer()
         self._mask_key = None
         self.timer = QTimer(self)
@@ -68,8 +71,20 @@ class DockView(QWidget):
         h = round((SH + HEAD + (M.IC + 2 * M.PAD) + TAB_H + BOT) * ue)
         return w, h
 
-    def pill_y(self):
+    def _pill_y_n(self):
         return (SH + HEAD) * self.ue
+
+    def pill_y(self):
+        if self.flip:
+            return self.window_size()[1] - self._pill_y_n() - (M.IC + 2 * M.PAD) * self.ue
+        return self._pill_y_n()
+
+    def _m(self, r):
+        """뒤집어 그리는 중이면 (정상 배치 기준) 사각형을 창 안에서 위아래로 뒤집어 줘요."""
+        if not self.flip:
+            return r
+        r = QRectF(r)
+        return QRectF(r.left(), self.window_size()[1] - r.bottom(), r.width(), r.height())
 
     def hover_index(self):
         if self.dragging or not self.hover or self.hover[0] != "icon":
@@ -154,9 +169,9 @@ class DockView(QWidget):
             if it["key"] == key:
                 s = self.st[key]["s"]
                 rx = self.st[key]["x"] if self.st[key]["x"] is not None else L["icons"][i][0]
-                bottom = self.pill_y() + M.PAD * ue + base
+                bottom = self._pill_y_n() + M.PAD * ue + base
                 lift = (s / base - 1.0) * M.LIFT * ue
-                return QRectF(x0 + rx, bottom - s - lift, s, s)
+                return self._m(QRectF(x0 + rx, bottom - s - lift, s, s))
         return QRectF()
 
     def tile_rect(self, name):
@@ -170,8 +185,9 @@ class DockView(QWidget):
 
     def tab_rect(self):
         ue = self.ue
-        pr = self.pill_rect()
-        return QRectF(self.width() / 2.0 - 48 * ue, pr.top() - 16 * ue, 96 * ue, 17 * ue)        # 판 위쪽 가장자리에 붙은 '더보기' 손잡이
+        L = self.layout_now()
+        pr = QRectF(self.origin_x(L), self._pill_y_n(), L["width"], L["pill_h"])
+        return self._m(QRectF(self.width() / 2.0 - 48 * ue, pr.top() - 16 * ue, 96 * ue, 17 * ue))        # 판 가장자리에 붙은 '더보기' 손잡이 (독이 위쪽에 있으면 판 아래쪽)
 
     def global_rect(self, rect):
         r = QRectF(rect)
@@ -191,7 +207,8 @@ class DockView(QWidget):
         if getattr(self, "tab_mode", "show") != "off" and self.tab_rect().adjusted(-4 * ue, -3 * ue, 4 * ue, 3 * ue).contains(pos):
             return ("tab", None)
         pr = self.pill_rect()
-        if not (pr.top() - 4 * ue <= pos.y() <= pr.bottom()):
+        lo, hi = (pr.top(), pr.bottom() + 4 * ue) if self.flip else (pr.top() - 4 * ue, pr.bottom())
+        if not (lo <= pos.y() <= hi):
             return None
         for name in TILE_KEYS:
             if self.tile_rect(name).adjusted(-3 * ue, -(M.PAD * ue), 3 * ue, M.PAD * ue).contains(pos):
@@ -258,10 +275,19 @@ class DockView(QWidget):
         n_win = int(it.get("n") or 0)
         layers = M.stack_layers(n_win, self.stack_max) if n_win >= 2 else [(0.0, 0.0, 1.0, False)]
         inset = s * 0.05
+        by = self._pill_y_n() + (M.PAD + M.IC) * ue - lift             # 정상 배치 기준 아이콘 아래 끝 (뒤집을 때는 아래에서 _m 으로 뒤집어요)
+        sh_k = max(0.0, min(1.0, self.shadow_pct / 100.0))
         for dx, dy, op, dimmed in layers:
             pm = (self.ctl.bank.dim if dimmed else self.ctl.bank.big)(key, it["name"], it["path"], px)
+            rect = self._m(QRectF(cx - s / 2 + inset + dx * ue * k, by - s + inset + dy * ue * k, s - 2 * inset, s - 2 * inset))
+            if sh_k > 0.0 and not dimmed:                                  # 아이콘 뒤 그림자 (살짝 아래로 번진 부드러운 그림자)
+                spx = self.ctl.bank.shadow(key, pm)
+                if spx is not None:
+                    grow = rect.width() * 0.22
+                    p.setOpacity(a * op * sh_k * 0.62)
+                    p.drawPixmap(QRectF(rect.left() - grow / 2, rect.top() - grow / 2 + rect.height() * 0.07, rect.width() + grow, rect.height() + grow), spx, QRectF(spx.rect()))
             p.setOpacity(a * op)
-            p.drawPixmap(QRectF(cx - s / 2 + inset + dx * ue * k, by - s + inset + dy * ue * k, s - 2 * inset, s - 2 * inset), pm, QRectF(pm.rect()))
+            p.drawPixmap(rect, pm, QRectF(pm.rect()))
         p.setOpacity(1.0)
         if n_win > 0:                                                  # 열려 있음 표시 (아래 점)
             p.setPen(Qt.NoPen)
@@ -292,13 +318,18 @@ class DockView(QWidget):
             draw_text(p, QRectF(r.left() + 48 * ue, r.top(), r.width() - 52 * ue, r.height()), "계산기", 13 * ue, P["text"], True, elide=False)
         else:
             ap, tm, dt = M.clock_parts(self.now)
-            fm_t, fm_ap = font(19 * ue, True), font(10.5 * ue, False)
+            k = max(0.6, min(2.5, self.clock_pct / 100.0))                 # 시간 글자 배율 (설정 '시계 글자 크기')
+            fs = 19 * k * ue
+            fm_t, fm_ap = font(fs, True), font(10.5 * ue, False)
             wt, wa = QFontMetrics(fm_t).horizontalAdvance(tm), QFontMetrics(fm_ap).horizontalAdvance(ap)
             total = wa + 4 * ue + wt
             x = r.center().x() - total / 2
-            draw_text(p, QRectF(x, r.top() + 6 * ue, wa + 2, 24 * ue), ap, 10.5 * ue, P["sub"], False, Qt.AlignLeft | Qt.AlignBottom, elide=False)
-            draw_text(p, QRectF(x + wa + 4 * ue, r.top() + 5 * ue, wt + 4, 26 * ue), tm, 19 * ue, P["text"], True, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
-            draw_text(p, QRectF(r.left(), r.top() + 31 * ue, r.width(), 16 * ue), dt, 11 * ue, P["sub"], False, Qt.AlignHCenter | Qt.AlignVCenter, elide=False)
+            th = fs * 1.3                                                  # 시간 글자 줄 높이
+            ty = r.top() + max(1.0 * ue, (31 * ue - th) / 2 + 1.0 * ue) if k <= 1.05 else r.top() + 2.0 * ue
+            draw_text(p, QRectF(x, ty + th - 24 * ue, wa + 2, 24 * ue), ap, 10.5 * ue, P["sub"], False, Qt.AlignLeft | Qt.AlignBottom, elide=False)
+            draw_text(p, QRectF(x + wa + 4 * ue, ty, wt + 4, th), tm, fs, P["text"], True, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+            dy = max(31 * ue, ty - r.top() + th - 2.0 * ue)
+            draw_text(p, QRectF(r.left(), r.top() + dy, r.width(), 16 * ue), dt, 11 * ue, P["sub"], False, Qt.AlignHCenter | Qt.AlignVCenter, elide=False)
 
     def _folder(self, p, c, w):
         s = w / 62.0
@@ -370,6 +401,9 @@ class DockView(QWidget):
         ue = self.ue
         r = self.tab_rect()
         hot = self.hover == ("tab", None)
+        if self.flip:                                               # 뒤집힌 독: 손잡이도 위아래로 뒤집어 (판에 닿는 쪽이 위, 화살표는 아래)
+            p.translate(0, 2 * r.center().y())
+            p.scale(1, -1)
         path = QPainterPath()
         rb, rt = 9 * ue, 3 * ue                                     # 위쪽 모서리는 크게 둥글고, 판에 닿는 아래쪽은 살짝만
         path.moveTo(r.left(), r.bottom() - rt)
@@ -390,7 +424,14 @@ class DockView(QWidget):
     def update_mask(self):
         """가만히 있을 때는 판 위쪽의 투명한 칸(확대된 아이콘이 올라올 자리)이 마우스를 막지 않게 창 모양을 잘라 둬요."""
         ue = self.ue
-        active = self.hover is not None or self.dragging or self.press is not None or self.timer.isActive()
+        active = self.hover is not None or self.dragging or self.press is not None or self.timer.isActive() or self.moving
+        if self.flip:                                                      # 뒤집힌 독: 판 아래쪽의 빈 칸을 잘라요
+            bot = self.height() if active else min(self.height(), int(self.pill_y() + (M.IC + 2 * M.PAD) * ue + 16 * ue))
+            key = (0, self.width(), bot)
+            if key != self._mask_key:
+                self._mask_key = key
+                self.setMask(QRegion(0, 0, self.width(), max(1, bot)))
+            return
         top = 0 if active else max(0, int(self.pill_y() - 16 * ue))
         key = (top, self.width(), self.height())
         if key != self._mask_key:
@@ -426,6 +467,17 @@ class DockView(QWidget):
         pos = e.position()
         if self.press is not None and e.buttons() & Qt.LeftButton:
             gp = e.globalPosition()
+            if self.moving:
+                self.ctl.move_to(gp)
+                return
+            if self.press["hit"][0] == "pill":                              # 판의 빈 곳(또는 Ctrl+아무 곳)을 끌면 독 전체가 옮겨져요
+                d = gp - self.press["g"]
+                if math.hypot(d.x(), d.y()) > 8 * self.ue + 1 and self.ctl.move_begin(self.press["g"]):
+                    self.moving = True
+                    self._set_hover(None)
+                    self.update_mask()
+                    self.ctl.move_to(gp)
+                return
             if not self.dragging:
                 d = gp - self.press["g"]
                 if self.press["hit"][0] == "icon" and math.hypot(d.x(), d.y()) > 6 * self.ue + 1:
@@ -447,7 +499,10 @@ class DockView(QWidget):
         if e.button() == Qt.RightButton:
             self.ctl.context(hit, gp)
             return
-        if e.button() in (Qt.LeftButton, Qt.MiddleButton) and hit and hit[0] != "pill":
+        movable = bool(self.ctl.conf().get("drag_move", True))
+        if e.button() == Qt.LeftButton and movable and (hit is None or hit[0] == "pill" or bool(e.modifiers() & Qt.ControlModifier)) and self.pill_rect().contains(e.position()):
+            self.press = {"hit": ("pill", None), "g": gp, "button": e.button()}
+        elif e.button() in (Qt.LeftButton, Qt.MiddleButton) and hit and hit[0] != "pill":
             self.press = {"hit": hit, "g": gp, "button": e.button()}
             self.update_mask()
             self.update()
@@ -455,6 +510,15 @@ class DockView(QWidget):
     def mouseReleaseEvent(self, e):
         pr, self.press = self.press, None
         inside = self.rect().contains(e.position().toPoint())
+        if self.moving:
+            self.moving = False
+            self.ctl.move_end()
+            self.update_mask()
+            self.kick()
+            return
+        if pr is not None and pr["hit"][0] == "pill":
+            self.update_mask()
+            return
         if self.dragging:
             self.dragging = False
             self.ctl.drag_end(e.globalPosition())

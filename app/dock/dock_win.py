@@ -265,14 +265,92 @@ def covering_from(info, dock_hwnd=0):
     return bool(m) and r[0] <= m[0] and r[1] <= m[1] and r[2] >= m[2] and r[3] >= m[3]
 
 
-def fg_covering(dock_hwnd=0):
+def fg_covering(dock_hwnd=0, tiled=True):
     """앞에 있는 창이 독이 있는 모니터를 꽉 채웠는가 (최대화 또는 전체 화면). 바탕화면·작업 표시줄·이 위젯 자신은 제외해요. 윈도우에서 앞 창을 못 읽으면 None."""
     if not IS_WIN:
         return False
     info = fg_info(dock_hwnd, with_exe=False)
     if not info:
         return None                                         # 못 읽음 (호출하는 쪽이 지난 판정을 그대로 둘 수 있게)
-    return covering_from(info, dock_hwnd)
+    if covering_from(info, dock_hwnd):
+        return True
+    if info.get("shell") or info.get("mine") or not info.get("same_monitor") or not info.get("monitor"):
+        return False
+    if not tiled:
+        return False
+    return tiled_covering(info["hwnd"], info["monitor"])               # 창 둘 이상을 좌우·상하로 붙여 화면을 채운 경우
+
+
+def tile_union_covers(rects, mon, bottom_slack=56, tol=14, grid=(24, 14), min_frac=0.97):
+    """창 사각형들(왼,위,오른,아래)이 모니터(왼,위,오른,아래)를 거의 빈틈 없이 덮는가 (격자 점의 min_frac 이상이 어느 창 안이면 덮은 것).
+    아래쪽 bottom_slack 은 작업 표시줄 자리라 봐줘요. 창 사이의 좁은 틈·보이지 않는 창 테두리 때문에 판정이 빗나가지 않게 약간 넉넉히 잡아요."""
+    return tile_cover_fraction(rects, mon, bottom_slack, tol, grid) >= min_frac
+
+
+def tile_cover_fraction(rects, mon, bottom_slack=56, tol=14, grid=(24, 14)):
+    """덮인 격자 점의 비율 (0~1)."""
+    if not rects or not mon:
+        return 0.0
+    l, t, r, b = mon
+    b2 = b - bottom_slack
+    gx, gy = grid
+    inflated = [(x0 - tol, y0 - tol, x1 + tol, y1 + tol) for x0, y0, x1, y1 in rects]
+    hit = 0
+    for i in range(gx):
+        px = l + 4 + (r - l - 8) * i / (gx - 1)
+        for j in range(gy):
+            py = t + 4 + (b2 - t - 8) * j / (gy - 1)
+            if any(x0 <= px <= x1 and y0 <= py <= y1 for x0, y0, x1, y1 in inflated):
+                hit += 1
+    return hit / float(gx * gy)
+
+
+_last_tile_note = None
+
+
+def tiled_covering(fg_hwnd, mon):
+    """보이는 보통 창들(최소화 제외, 앞 창 포함)이 이 모니터를 함께 덮고 있는가. 창이 2개 이상일 때만 의미가 있어요."""
+    try:
+        a = _api()
+        rects, has_fg = [], False
+
+        def cb(hwnd, _lp):
+            try:
+                if not hwnd or not _is_app_window(a, hwnd) or a.user32.IsIconic(hwnd):
+                    return True
+                cls = _text(a.user32.GetClassNameW, hwnd, 256)
+                if cls.lower() in SHELL_CLASSES:
+                    return True
+                pid = a.wt.DWORD(0)
+                a.user32.GetWindowThreadProcessId(hwnd, a.ct.byref(pid))
+                if pid.value == os.getpid():
+                    return True
+                rc = a.RECT()
+                a.user32.GetWindowRect(hwnd, a.ct.byref(rc))
+                cx, cy = (rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2
+                if not (mon[0] <= cx < mon[2] and mon[1] <= cy < mon[3]):
+                    return True                                  # 다른 모니터의 창
+                rects.append((rc.left, rc.top, rc.right, rc.bottom))
+                if int(hwnd) == int(fg_hwnd):
+                    nonlocal_fg.append(1)
+            except Exception:                                    # noqa: BLE001
+                pass
+            return True
+        nonlocal_fg = []
+        proc = a.WNDENUMPROC(cb)
+        a.user32.EnumWindows(proc, 0)
+        if len(rects) < 2 or not nonlocal_fg:
+            return False
+        frac = tile_cover_fraction(rects, mon)
+        global _last_tile_note
+        note = (len(rects), round(frac, 2))
+        if note != _last_tile_note:                              # 판정이 바뀔 만한 값일 때만 widget.log 에 남겨요 (붙인 창 판정을 나중에 확인할 수 있게)
+            _last_tile_note = note
+            print(f"독: 보이는 창 {len(rects)}개가 모니터를 덮은 비율 {frac:.0%} (97% 이상이면 '화면을 채움')")
+        return frac >= 0.97
+    except Exception as exc:                                     # noqa: BLE001
+        _report("붙인 창 판정", exc)
+        return False
 
 
 def describe_fg(info):
@@ -867,3 +945,48 @@ def remove_key_hook():
             _api().user32.UnhookWindowsHookEx(h)
     except Exception as exc:                                # noqa: BLE001
         _report("윈도우 키 훅 해제", exc)
+
+
+# ───────────────────────── 트레이(숨겨진 아이콘) 열기 ─────────────────────────
+def foreground_class():
+    """앞 창의 창 종류 이름 (못 읽으면 빈 글자)."""
+    if not IS_WIN:
+        return ""
+    try:
+        a = _api()
+        fg = a.user32.GetForegroundWindow()
+        return _text(a.user32.GetClassNameW, fg, 256) if fg else ""
+    except Exception as exc:                                # noqa: BLE001
+        _report("앞 창 종류", exc)
+        return ""
+
+
+def _tap_keys(vks):
+    u = _api().user32
+    for vk in vks:
+        u.keybd_event(vk, 0, 0, KEY_TAG)
+    for vk in reversed(vks):
+        u.keybd_event(vk, 0, KEYEVENTF_KEYUP, KEY_TAG)
+
+
+def send_win_b():
+    """Win+B (알림 영역으로 이동). 이 위젯의 키 가로채기는 이 입력을 무시해요."""
+    if not IS_WIN:
+        return False
+    try:
+        _tap_keys([VK_LWIN, 0x42])
+        return True
+    except Exception as exc:                                # noqa: BLE001
+        _report("Win+B", exc)
+        return False
+
+
+def press_enter():
+    if not IS_WIN:
+        return False
+    try:
+        _tap_keys([0x0D])
+        return True
+    except Exception as exc:                                # noqa: BLE001
+        _report("Enter", exc)
+        return False

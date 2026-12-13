@@ -22,7 +22,7 @@ import ui_style as UI
 from appconfig import DEFAULT_CONFIG
 from common import find_shortcut, open_target
 from dock_icons import IconBank
-from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, PreviewPanel, SearchPopup, StatusBar, VolumePopup, TipLabel
+from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, MusicPopup, PreviewPanel, SearchPopup, StatusBar, VolumePopup, TipLabel
 import dock_view as DV
 from dock_view import DockView, DragGhost
 from todo_popup import TodoPopup
@@ -125,6 +125,10 @@ class DockController(QObject):
         self.memo_pop = self.calc_pop = None
         self._bt_timer = self._win_timer = None
         self.vol_pop = None                                                              # 마스터 볼륨 창
+        self.music_pop = None                                                            # 상태 막대 소리 칸을 왼쪽 클릭하면 뜨는 음악 조절 창
+        self.flip = False                                                                # 독이 화면 위쪽이라 위아래를 뒤집어 쓰는 중인가
+        self._mv = None                                                                  # 독·상태 막대를 끌어 옮기는 중의 정보
+        self._tray_t = 0.0
         self.search_pop, self._search_token, self.key_hooked = None, None, False       # 윈도우 키로 뜨는 검색창, 키 가로채기 켜짐 여부
         self.calc_sci, self.calc_deg = False, True                       # 계산기 마지막 모드(공학용 여부, 각도 단위)
         self._memo_token = self._calc_token = None
@@ -143,7 +147,7 @@ class DockController(QObject):
         self.view = DockView(self)
         self.tip, self.preview, self.dl, self.drawer = TipLabel(self), PreviewPanel(self), DownloadStrip(self), DrawerPanel(self)
         self.status = StatusBar(self, on_mute=lambda: self.main.vol.toggle_mute(), on_volume=lambda p: self.main.vol.set_percent(p),
-                               on_open_volume=self.toggle_volume)   # 오른쪽 아래 상태 막대
+                               on_open_volume=self.toggle_volume, on_open_music=self.toggle_music, on_tray=self.open_tray)   # 상태 막대 (날씨·배터리·소리·트레이)
         self.thumbs = ThumbLoader()
         self._snap_t = 0.0
         self.thumbs.ready.connect(self.on_thumb)
@@ -181,14 +185,43 @@ class DockController(QObject):
             c["hide_mode"] = "always"
         if c.get("drawer_handle") not in ("show", "hover", "off"):
             c["drawer_handle"] = "show"
+        for k, ok, dflt in (("v_anchor", ("bottom", "top", "center"), "bottom"), ("h_anchor", ("center", "left", "right"), "center"),
+                            ("drawer_dir", ("auto", "up", "down"), "auto"), ("search_pos", ("dock", "center", "top"), "dock"),
+                            ("status_h", ("right", "left"), "right"), ("status_v", ("bottom", "top"), "bottom")):
+            if c.get(k) not in ok:
+                c[k] = dflt
         return c
+
+    def want_flip(self):
+        """독을 뒤집어 쓸까 (화면 위쪽에 있으면 아이콘은 아래로 커지고 서랍·팝업도 아래로 열려요). 설정 drawer_dir 로 고정할 수도 있어요."""
+        c = self.conf()
+        d = c["drawer_dir"]
+        if d != "auto":
+            return d == "down"
+        if self._mv is not None and self._mv.get("kind") == "dock":
+            return self._mv.get("flip", False)
+        return c["v_anchor"] == "top" or (c["v_anchor"] == "center" and float(c.get("bottom_gap", 0)) < 0)
 
     def rest_rect(self):
         """독이 다 올라왔을 때의 창 자리 (설정의 아래 여백·가로 옮김 반영)."""
         scr, v, c = self.screen_rect(), self.view, self.conf()
         w, h = v.width(), v.height()
-        x = scr.left() + (scr.width() - w) // 2 + int(c.get("offset_x", 0))
-        y = scr.bottom() + 1 - h + round(DV.BOT * self.ue - float(c.get("bottom_gap", 12)))
+        if self._mv is not None and self._mv.get("kind") == "dock" and self._mv.get("pos") is not None:           # 끌어서 옮기는 중
+            return QRect(self._mv["pos"].x(), self._mv["pos"].y(), w, h)
+        pad, off, gap = round(DV.SH * self.ue), int(c.get("offset_x", 0)), float(c.get("bottom_gap", 12))
+        ha, va = c["h_anchor"], c["v_anchor"]
+        if ha == "left":
+            x = scr.left() - pad + off
+        elif ha == "right":
+            x = scr.right() + 1 - w + pad - off
+        else:
+            x = scr.left() + (scr.width() - w) // 2 + off
+        if va == "top":                                                          # 판 윗변이 화면 위에서 gap 만큼
+            y = scr.top() + round(gap) - round(DV.BOT * self.ue)
+        elif va == "center":                                                     # 판 가운데가 화면 세로 가운데에서 gap 만큼 아래
+            y = scr.top() + (scr.height() - h) // 2 + round(gap)
+        else:                                                                    # 판 아랫변이 화면 아래에서 gap 만큼
+            y = scr.bottom() + 1 - h + round(DV.BOT * self.ue - gap)
         return QRect(x, y, w, h)
 
     def screen_rect(self):
@@ -245,7 +278,7 @@ class DockController(QObject):
             self.key_hooked = False
             self.note("키 가로채기: 원래대로 되돌림")
 
-    LONG_PRESS_MS = 600
+    LONG_PRESS_MS = 600                 # 기본값 (설정 win_hold_ms · bt_hold_ms 가 우선)
 
     def _bt_tap(self, down):
         """` 키: 0.6초 넘게 누르고 있으면 위젯 열기·닫기, 짧게 누르면 그냥 ` 글자가 입력돼요 (훅 안에서 불리므로 화면 쪽 일로 넘겨요)."""
@@ -261,7 +294,7 @@ class DockController(QObject):
         return t
 
     def bt_down(self):
-        self._long_timer("_bt_timer", self._bt_long).start(self.LONG_PRESS_MS)
+        self._long_timer("_bt_timer", self._bt_long).start(int(self.conf().get("bt_hold_ms", self.LONG_PRESS_MS)))
 
     def _bt_long(self):
         self.note("` 키 길게 누름: 위젯 열기·닫기")
@@ -280,7 +313,7 @@ class DockController(QObject):
     def _win_apply(self, state):
         t = self._long_timer("_win_timer", self._win_long)
         if state == "down":
-            t.start(self.LONG_PRESS_MS)
+            t.start(int(self.conf().get("win_hold_ms", self.LONG_PRESS_MS)))
         else:
             t.stop()
 
@@ -298,10 +331,14 @@ class DockController(QObject):
         scr, v = self.screen_rect(), self.view
         w, h = v.width(), v.height()
         anchor = self.rest_rect()                                  # 독이 다 올라왔을 때의 자리
+        if self.flip:                                              # 독이 위쪽이면 판 아랫변까지만 (그 아래로 검색창이 열려요)
+            anchor = QRect(anchor.left(), anchor.top(), anchor.width(), round(v.pill_y() + (M.IC + 2 * M.PAD) * self.ue))
         token = object()
         self._search_token = token
         self.last_near = time.monotonic()
-        self.search_pop = SearchPopup(self, anchor, self.search_find, self.search_launch, on_closed=lambda: self._editor_closed("search", token))
+        c = self.conf()
+        self.search_pop = SearchPopup(self, anchor, self.search_find, self.search_launch, on_closed=lambda: self._editor_closed("search", token),
+                                      mode=c["search_pos"], dx=int(c.get("search_dx", 0)), dy=int(c.get("search_dy", 0)))
 
     # 시작 메뉴에 바로가기가 없는 윈도우 기본 프로그램: (이름, 실행 대상, 영어 이름·줄임말)
     SYSTEM_APPS = (
@@ -361,13 +398,26 @@ class DockController(QObject):
             self.max_pct = 70.0
         self.view.stack_max = int(c["stack_max"])
         self.view.tab_mode = c["drawer_handle"]
+        self.view.clock_pct = int(c.get("clock_pct", 130))
+        self.view.shadow_pct = int(c.get("icon_shadow", 45))
+        self._sync_flip()
         self.apply_taskbar(restore_if_off=True)
         self.apply_keyhook()
         self.bank.clear()
         self.relayout()
         self.view.update()
 
+    def _sync_flip(self):
+        f = self.want_flip()
+        if f != self.flip or f != self.view.flip:
+            self.flip = f
+            self.view.flip = f
+            self.view._mask_key = None
+            self.view.update_mask()
+            self.view.update()
+
     def relayout(self):
+        self._sync_flip()
         v = self.view
         k = M.fit_scale(M.max_width(v.n_pinned, v.n_run, self.u_base), self.screen_rect().width(), max_pct=self.max_pct)
         ue = self.u_base * k
@@ -386,47 +436,63 @@ class DockController(QObject):
         shift = round(self.drawer_t * self.SHIFT * self.ue)
         rest = self.rest_rect()
         x = rest.left()
-        y = rest.top() - shift + round((1.0 - self.vis) * h * 0.85)
+        sgn = -1 if self.flip else 1                                         # 숨을 때 밀려나는 쪽: 위쪽 독은 위로, 아래쪽 독은 아래로
+        y = rest.top() - shift + sgn * round((1.0 - self.vis) * h * 0.85)
         v.move(x, y)
         self.place_status()
 
     def place_status(self):
-        """상태 막대: 화면 오른쪽 아래. 독과 함께 올라오고 내려가요 (설정 dock.status_bar 가 꺼져 있거나 배터리 팝업이 떠 있으면 숨김)."""
+        """상태 막대: 독과 따로 자리를 정해요 (설정 status_h·status_v 모서리 기준, status_right·status_bottom 은 그 모서리에서 떨어진 거리, -1 은 자동).
+        기본은 화면 오른쪽 아래. 독과 함께 올라오고 내려가지만 '독이 내려가도 보이기'를 켜면 늘 떠 있어요 (설정 dock.status_bar 가 꺼져 있거나 배터리 팝업이 떠 있으면 숨김)."""
         st = self.status
-        on = bool(self.conf().get("status_bar", True)) and self.vis > 0.001 and not self._bt_hover_on()
+        c = self.conf()
+        always = bool(c.get("status_always", False))
+        on = bool(c.get("status_bar", True)) and (self.vis > 0.001 or always) and not self._bt_hover_on()
         if not on:
             if st.isVisible():
                 st.hide()
             return
-        scr, ue, c = self.screen_rect(), self.ue, self.conf()
+        scr, ue = self.screen_rect(), self.ue
         st.set_spacing(c.get("status_gap", 2), c.get("status_pad", 8))
+        st.set_tray(bool(c.get("status_tray", True)))
         if abs(st.ue_last - ue) > 1e-4:
             st.ue_last = ue
             st.relayout()
-        right = int(c.get("status_right", -1))
-        if right < 0:                                                  # 자동: 위젯(오른쪽에 붙였을 때)의 오른쪽 끝에 맞춰요
-            right = round(14 * ue)
+        hmode, vmode = c["status_h"], c["status_v"]
+        if self._mv is not None and self._mv.get("kind") == "status" and self._mv.get("pos") is not None:
+            x, y0 = self._mv["pos"].x(), self._mv["pos"].y()
+            st.move(x, y0)
+            st.setWindowOpacity(1.0)
+            if not st.isVisible():
+                st.show()
+                st.raise_()
+            return
+        mh = int(c.get("status_right", -1))
+        if mh < 0:                                                      # 자동: 오른쪽이면 위젯(오른쪽에 붙였을 때)의 오른쪽 끝에 맞춰요
+            mh = round(14 * ue)
             try:
                 g = self.main.geo
-                if getattr(g, "side", "right") == "right":
+                if hmode == "right" and getattr(g, "side", "right") == "right":
                     import layout_store as LS
                     gw = LS.COLS * g.cw + (LS.COLS - 1) * g.g
                     sg = g.screen.geometry()
-                    right = max(0, sg.right() + 1 - (sg.left() + g.x0 + gw))
+                    mh = max(0, sg.right() + 1 - (sg.left() + g.x0 + gw))
             except Exception:                                          # noqa: BLE001
                 pass
-        bottom = int(c.get("status_bottom", -1))
+        mv = int(c.get("status_bottom", -1))
         rest = self.rest_rect()
-        if bottom < 0:                                                 # 자동: 독 판의 세로 가운데에 맞춰요
+        if mv < 0 and vmode == "bottom" and c["v_anchor"] == "bottom":   # 자동: 독이 아래쪽이면 독 판의 세로 가운데에 맞춰요
             pl = self.view.pill_rect()
-            mid = rest.top() + pl.top() + pl.height() / 2.0
-            top = round(mid - st.ch / 2.0)
+            top = round(rest.top() + pl.top() + pl.height() / 2.0 - st.ch / 2.0)
         else:
-            top = scr.bottom() + 1 - bottom - st.ch
-        x = scr.right() + 1 - right - st.cw - st.sh
-        y = top - st.sh + round((1.0 - self.vis) * (st.height() + 14 * ue))
+            m = round(14 * ue) if mv < 0 else mv
+            top = scr.bottom() + 1 - m - st.ch if vmode == "bottom" else scr.top() + m
+        x = (scr.right() + 1 - mh - st.cw - st.sh) if hmode == "right" else (scr.left() + mh - st.sh)
+        y = top - st.sh
+        if not always:
+            y += (1 if vmode == "bottom" else -1) * round((1.0 - self.vis) * (st.height() + 14 * ue))
         st.move(x, y)
-        st.setWindowOpacity(min(1.0, self.vis))
+        st.setWindowOpacity(1.0 if always else min(1.0, self.vis))
         if not st.isVisible():
             st.show()
             st.raise_()
@@ -461,6 +527,8 @@ class DockController(QObject):
             if time.monotonic() - getattr(self, "_appvol_t", 0.0) > 3.0:             # 떠 있는 동안 3초마다 앱별 음량을 다시 읽어요
                 self._appvol_t = time.monotonic()
                 self.main.appvol.refresh()
+        if self.music_pop is not None:
+            self.music_pop.set_info(self.main.minfo, self.main.thumb)
         self.place_status()
 
     def _tile_global(self, name):
@@ -474,7 +542,7 @@ class DockController(QObject):
         for i, it in enumerate(v.items):
             if it["key"] == key:
                 x, s = Lb["icons"][i]
-                r = QRectF(x0 + x, v.pill_y() + M.PAD * ue, s, s).adjusted(0, -30 * ue, 0, 0)
+                r = QRectF(x0 + x, v.pill_y() + M.PAD * ue, s, s).adjusted(0, 0, 0, 30 * ue) if self.flip else QRectF(x0 + x, v.pill_y() + M.PAD * ue, s, s).adjusted(0, -30 * ue, 0, 0)
                 return v.global_rect(r)
         return v.global_rect(v.icon_rect(key))
 
@@ -504,18 +572,27 @@ class DockController(QObject):
     def _vis_done(self):
         if not self.vis_target and self.vis <= 0.001:
             self.view.hide()
-            self.status.hide()
+            if not self.conf().get("status_always", False):
+                self.status.hide()
 
     def _set_drawer_t(self, v):
         self.drawer_t = float(v)
         self.place()
 
     def _in_wake(self, pos):
+        """독을 부르는 영역: 독이 있는 가장자리(아래·위)의 가는 띠, 가운데 배치면 독이 있던 자리 위."""
         sg = self.main.geo.screen.geometry()
         c = self.conf()
         w = max(100, int(c.get("wake_w", 900)))
         h = max(2, int(c.get("wake_h", 12)))
-        cx = sg.center().x() + int(c.get("offset_x", 0))
+        rr = self.rest_rect()
+        cx = rr.center().x()
+        va = c["v_anchor"]
+        if va == "top":
+            return QRect(cx - w // 2, sg.top(), w, h).contains(pos)
+        if va == "center":
+            ue = self.ue
+            return QRect(rr.left(), rr.top() + round(self.view.pill_y()), rr.width(), round((M.IC + 2 * M.PAD) * ue)).contains(pos)
         return QRect(cx - w // 2, sg.bottom() + 1 - h, w, h).contains(pos)
 
     def note(self, text):
@@ -526,7 +603,7 @@ class DockController(QObject):
 
     def _near(self, pos):
         """마우스가 독·팝업 위에 있거나, 독을 쓰는 중인가 (그동안은 자동으로 숨지 않아요)."""
-        if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop or self.vol_pop:
+        if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop or self.vol_pop or self.music_pop or self._mv is not None:
             return True
         if self.todo_from_dock and self.main.todo_pop is not None:
             return True
@@ -585,7 +662,7 @@ class DockController(QObject):
             fi = W.fg_info(dock_hwnd, with_exe=False)
             if fi.get("hwnd") and not fi.get("mine") and not fi.get("shell"):
                 self.thumbs.snap(fi["hwnd"])
-        cov = W.fg_covering(dock_hwnd)
+        cov = W.fg_covering(dock_hwnd, tiled=bool(self.conf().get("hide_tiled", True)))
         if cov is None:
             return                                         # 앞 창을 못 읽은 순간에는 판정을 바꾸지 않아요 (독이 괜히 올라오지 않게)
         if cov != self.covering:
@@ -690,6 +767,9 @@ class DockController(QObject):
         if pop is not None:
             pop.close_now()
         pop, self.vol_pop = self.vol_pop, None
+        if pop is not None:
+            pop.close_now()
+        pop, self.music_pop = self.music_pop, None
         if pop is not None:
             pop.close_now()
         if self.todo_from_dock and self.main.todo_pop is not None:
@@ -849,8 +929,11 @@ class DockController(QObject):
         ue, v = self.ue, self.view
         rest = self.rest_rect()
         dock_top = rest.top() + round(v.pill_y())                     # 독 판의 윗변 (독이 다 올라왔을 때)
-        top = dock_top - round((17 + 8 + 66) * ue)                   # 손잡이(17) + 간격(8) + 서랍 높이(66) 만큼 위
-        self.drawer.show_entries(self.data.drawer, rest.center().x(), top)
+        if self.flip:                                                 # 독이 위쪽에 있으면 서랍은 판 아래로 열려요
+            top = dock_top + round((M.IC + 2 * M.PAD) * ue) + round((17 + 8) * ue)
+        else:
+            top = dock_top - round((17 + 8 + 66) * ue)               # 손잡이(17) + 간격(8) + 서랍 높이(66) 만큼 위
+        self.drawer.show_entries(self.data.drawer, rest.center().x(), top, add=self.add_drawer_program)
 
     def close_drawer(self):
         self.drawer_open = False
@@ -938,16 +1021,170 @@ class DockController(QObject):
         self._calc_token = token
         self.calc_pop = CalcPopup(self, self._tile_global("calc"), on_closed=lambda: self._editor_closed("calc", token))
 
+    # ───────────── 독·상태 막대 끌어 옮기기 ─────────────
+    def move_begin(self, gp, kind="dock"):
+        if self.drag or self.ext or self._mv is not None:
+            return False
+        self.close_popups(force_drawer=True)
+        self.close_editors()
+        if kind == "dock":
+            rr = self.rest_rect()
+            self._mv = {"kind": "dock", "g0": QPoint(int(gp.x()), int(gp.y())), "x0": rr.x(), "y0": rr.y(), "pos": QPoint(rr.x(), rr.y()), "flip": self.flip}
+        else:
+            st = self.status
+            self._mv = {"kind": "status", "g0": QPoint(int(gp.x()), int(gp.y())), "x0": st.x(), "y0": st.y(), "pos": QPoint(st.x(), st.y())}
+        self.last_near = time.monotonic()
+        return True
+
+    def move_to(self, gp):
+        mv = self._mv
+        if mv is None:
+            return
+        scr, ue = self.screen_rect(), self.ue
+        dx, dy = int(gp.x()) - mv["g0"].x(), int(gp.y()) - mv["g0"].y()
+        x, y = mv["x0"] + dx, mv["y0"] + dy
+        if mv["kind"] == "status":
+            st = self.status
+            x = max(scr.left() - st.sh, min(scr.right() + 1 - st.cw - st.sh, x))
+            y = max(scr.top() - st.sh, min(scr.bottom() + 1 - st.ch - st.sh, y))
+            mv["pos"] = QPoint(x, y)
+            self.place_status()
+            return
+        v = self.view
+        pad = round(DV.SH * ue)
+        pill_h = round((M.IC + 2 * M.PAD) * ue)
+        x = max(scr.left() - pad, min(scr.right() + 1 - v.width() + pad, x))
+        ptop = max(scr.top(), min(scr.bottom() + 1 - pill_h, y + round(v.pill_y())))
+        if self.conf()["drawer_dir"] == "auto":
+            f = (ptop + pill_h / 2.0) < (scr.top() + scr.height() / 2.0)
+            if f != mv.get("flip"):
+                mv["flip"] = f
+                self._sync_flip()
+        y = ptop - round(v.pill_y())
+        mv["pos"] = QPoint(x, y)
+        self.place()
+
+    def move_end(self):
+        """끌기를 마치면 놓은 자리를 설정(기준 모서리와 떨어진 거리)으로 저장해요."""
+        mv, self._mv = self._mv, None
+        if mv is None or mv.get("pos") is None:
+            return
+        scr, ue = self.screen_rect(), self.ue
+        cfg = dict(self.main.cfg)
+        d = dict(cfg.get("dock") or {})
+        mid_x, mid_y = scr.left() + scr.width() / 2.0, scr.top() + scr.height() / 2.0
+        if mv["kind"] == "dock":
+            v = self.view
+            pill_h = round((M.IC + 2 * M.PAD) * ue)
+            ptop = mv["pos"].y() + round(v.pill_y())
+            cx = mv["pos"].x() + v.width() / 2.0
+            off = int(round(cx - mid_x))
+            d.update(h_anchor="center", offset_x=0 if abs(off) < 12 else off)
+            if ptop + pill_h / 2.0 < mid_y:
+                d.update(v_anchor="top", bottom_gap=max(0, int(ptop - scr.top())))
+            else:
+                d.update(v_anchor="bottom", bottom_gap=max(0, int(scr.bottom() + 1 - (ptop + pill_h))))
+            self.note(f"독을 끌어 옮김: 기준 {d['v_anchor']}, 거리 {d['bottom_gap']}px, 가로 {d['offset_x']}px")
+        else:
+            st = self.status
+            l, t = mv["pos"].x() + st.sh, mv["pos"].y() + st.sh
+            if l + st.cw / 2.0 > mid_x:
+                d.update(status_h="right", status_right=max(0, int(scr.right() + 1 - (l + st.cw))))
+            else:
+                d.update(status_h="left", status_right=max(0, int(l - scr.left())))
+            if t + st.ch / 2.0 > mid_y:
+                d.update(status_v="bottom", status_bottom=max(0, int(scr.bottom() + 1 - (t + st.ch))))
+            else:
+                d.update(status_v="top", status_bottom=max(0, int(t - scr.top())))
+            self.note(f"상태 막대를 끌어 옮김: {d['status_h']} {d['status_right']}px, {d['status_v']} {d['status_bottom']}px")
+        cfg["dock"] = d
+        QTimer.singleShot(0, lambda: self.main.apply_config(cfg))
+
+    def toggle_chime(self):
+        """정시 알림(위에서 내려오는 시계 알림) 켜기·끄기."""
+        cfg = dict(self.main.cfg)
+        ch = dict(cfg.get("chime") or {})
+        ch["on"] = not bool(ch.get("on", True))
+        cfg["chime"] = ch
+        QTimer.singleShot(0, lambda: self.main.apply_config(cfg))
+        self.toast("정시 알림 켜짐" if ch["on"] else "정시 알림 꺼짐")
+
+    # ───────────── 서랍에 프로그램 추가 (+) ─────────────
+    def add_drawer_program(self):
+        QTimer.singleShot(0, self._pick_program)
+
+    def _pick_program(self):
+        from PySide6.QtWidgets import QFileDialog
+        start = os.path.join(os.environ.get("ProgramData", ""), "Microsoft", "Windows", "Start Menu", "Programs")
+        if not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        self.in_menu = True
+        try:
+            paths, _f = QFileDialog.getOpenFileNames(None, "서랍에 넣을 프로그램 고르기", start, "프로그램·바로가기 (*.exe *.lnk *.bat *.cmd *.url);;모든 파일 (*.*)")
+        finally:
+            self.in_menu = False
+            self.last_near = time.monotonic()
+        added = 0
+        for e in self._entries_of(paths or []):
+            if self.data.where(e["id"]) is None and self.data.add(e, None, drawer=True):
+                added += 1
+        if added:
+            self._changed()
+            self.toast(f"서랍에 {added}개 추가됨")
+
+    # ───────────── 상태 막대: 음악 / 트레이 ─────────────
+    def _status_anchor(self):
+        st = self.status
+        return QRect(st.x() + st.sh, st.y() + st.sh, st.cw, st.ch)
+
+    @safe
+    def toggle_music(self):
+        """상태 막대 소리 칸을 왼쪽 클릭: 음악 조절 창 (떠 있으면 닫아요)."""
+        if self.music_pop is not None:
+            self.music_pop.close_now()
+            return
+        self.close_editors()
+        pop = MusicPopup(self, self._status_anchor(), on_closed=lambda: self._music_closed(pop))
+        self.music_pop = pop
+        pop.set_info(self.main.minfo, self.main.thumb)
+        self.last_near = time.monotonic()
+
+    def _music_closed(self, pop):
+        if self.music_pop is pop:
+            self.music_pop = None
+
+    @safe
+    def open_tray(self):
+        """윈도우의 '숨겨진 아이콘' 창을 열어요 (Win+B 로 알림 영역에 가서 Enter). 작업 표시줄이 앞으로 오지 않으면 Enter 는 보내지 않아요."""
+        if not W.IS_WIN:
+            self.toast("트레이는 윈도우에서만 열려요")
+            return
+        now = time.monotonic()
+        if now - self._tray_t < 1.0:
+            return
+        self._tray_t = now
+        self.close_editors()
+        W.send_win_b()
+        QTimer.singleShot(380, self._tray_enter)
+
+    def _tray_enter(self):
+        cls = W.foreground_class()
+        if cls.lower() in ("shell_traywnd", "shell_secondarytraywnd"):
+            W.press_enter()
+            self.note("트레이 열기: 알림 영역으로 이동해 Enter 보냄")
+        else:
+            self.note(f"트레이 열기: 작업 표시줄이 앞으로 오지 않아 Enter 를 보내지 않음 (앞 창 종류 {cls or '읽지 못함'})")
+            self.toast("트레이를 열지 못했어요")
+
     @safe
     def toggle_volume(self):
-        """상태 막대의 소리 칸: 마스터 볼륨 창을 열고, 떠 있으면 닫아요."""
+        """상태 막대의 소리 칸을 오른쪽 클릭: 마스터 볼륨 창을 열고, 떠 있으면 닫아요."""
         if self.vol_pop is not None:
             self.vol_pop.close_now()
             return
         self.close_editors()
         pct, muted = self.main.vstate
-        st = self.status
-        anchor = QRect(st.x() + st.sh, st.y() + st.sh, st.cw, st.ch)
+        anchor = self._status_anchor()
         pop = VolumePopup(self, anchor, pct, muted, on_volume=lambda p: self.main.vol.set_percent(p),
                           on_mute=lambda: self.main.vol.toggle_mute(), on_closed=lambda: self._vol_closed(pop),
                           on_app=lambda n, p: media.set_app_volume(n, p), apps=list(getattr(self.main, "apps_vol", []) or []))
@@ -1020,6 +1257,8 @@ class DockController(QObject):
             acts.append(("독 끄기", self.turn_off))
         elif kind == "tile" and hit[1] == "clock":
             acts.append(("할 일 열기", self.open_clock_todo))
+            on = bool((self.main.cfg.get("chime") or {}).get("on", True))
+            acts.append(("정시 알림(위에서 내려오는 시계) 끄기" if on else "정시 알림(위에서 내려오는 시계) 켜기", self.toggle_chime))
             acts.append(None)
             acts.append(("독 끄기", self.turn_off))
         else:

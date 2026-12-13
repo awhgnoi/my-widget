@@ -1,7 +1,7 @@
 """독 아이콘 그림 보관소: 프로그램 아이콘을 한 번만 읽어 크게 만들어 두고, 크기를 바꿔 그릴 때 그걸 줄여서 써요.
 아이콘을 못 찾으면 이름의 첫 글자를 넣은 둥근 칸을 대신 그려요."""
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPixmap
 
 from common import _locate, make_font, read_lnk_icon, resolve_icon
 import dock_win as W
@@ -36,6 +36,39 @@ def letter_pixmap(name, px):
     return pm
 
 
+def smooth_up(pm, px):
+    """작은 아이콘을 px 크기까지 곱게 키워요: 한 번에 확 늘리지 않고 2배씩 단계로 키우면 모서리가 덜 깨져요. 이미 충분히 크면 그대로 돌려줘요."""
+    try:
+        w = pm.width()
+        if pm.isNull() or w >= px or w < 4:
+            return pm
+        img = pm.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        while w < px:
+            w = min(px, int(w * 2))
+            img = img.scaled(w, w, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        return QPixmap.fromImage(img)
+    except Exception as exc:          # noqa: BLE001
+        print("아이콘 키우기 실패:", exc)
+        return pm
+
+
+def make_shadow(pm):
+    """아이콘 모양대로 번진 검은 그림자 그림 (작게 만들어 두 번 줄였다 키워서 부드럽게 번지게 해요)."""
+    n = 56
+    img = pm.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied).scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    out = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
+    out.fill(0)
+    p = QPainter(out)
+    p.drawImage(0, 0, img)
+    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    p.fillRect(out.rect(), QColor(0, 0, 0))
+    p.end()
+    for k in (28, 14):
+        out = out.scaled(k, k, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    out = out.scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return QPixmap.fromImage(out)
+
+
 def _hires(path, px):
     """프로그램·바로가기 파일 안의 큰 아이콘(최대 256)을 직접 읽어 px 크기로 곱게 줄여요. 못 읽으면 None (윈도우가 아닐 때도 None)."""
     try:
@@ -62,7 +95,7 @@ def _hires(path, px):
                 from PySide6.QtCore import Qt as _Qt
                 if img.width() != px:
                     img = img.scaled(px, px, _Qt.KeepAspectRatio, _Qt.SmoothTransformation)
-                return QPixmap.fromImage(img)
+                return smooth_up(QPixmap.fromImage(img), px)
     except Exception as exc:          # noqa: BLE001
         print("큰 아이콘 읽기 실패:", exc)
     return None
@@ -72,14 +105,17 @@ class IconBank:
     def __init__(self):
         self._big = {}                    # 키 → (큰 그림, 만든 크기)
         self._dim = {}
+        self._sh = {}
 
     def clear(self):
         self._big.clear()
         self._dim.clear()
+        self._sh.clear()
 
     def forget(self, key):
         self._big.pop(key, None)
         self._dim.pop(key, None)
+        self._sh.pop(key, None)
 
     def big(self, key, name, path, px):
         """px(실제 화소) 크기의 그림. 한 번 만든 것은 같은 크기면 다시 만들지 않아요."""
@@ -99,6 +135,8 @@ class IconBank:
             pm = None
         if pm is None:
             pm = letter_pixmap(name, px)
+        else:
+            pm = smooth_up(pm, px)
         self._big[key] = (pm, px)
         self._dim.pop(key, None)
         return pm
@@ -116,3 +154,16 @@ class IconBank:
         p.end()
         self._dim[key] = (out, pm)
         return out
+
+    def shadow(self, key, pm):
+        """그 아이콘의 그림자 그림 (아이콘 그림이 바뀌면 다시 만들어요)."""
+        hit = self._sh.get(key)
+        if hit is not None and hit[1] is pm:
+            return hit[0]
+        try:
+            sp = make_shadow(pm)
+        except Exception as exc:          # noqa: BLE001
+            print("아이콘 그림자 만들기 실패:", exc)
+            return None
+        self._sh[key] = (sp, pm)
+        return sp

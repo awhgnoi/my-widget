@@ -4,10 +4,11 @@ import math
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QEasingCurve, Qt, QTimer
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 import dock_model as M
+import media
 from dock_view import palette
 from setwindow import paint_shadow
 from theme import T
@@ -54,18 +55,33 @@ class GlassPopup(QWidget):
     def rect_global(self):
         return QRect(self.x() + self.sh, self.y() + self.sh, self.cw, self.ch)
 
+    def _go_below(self, anchor, scr):
+        """anchor 아래에 놓을까 (설정 drawer_dir: down=항상 아래, up=항상 위, auto=화면에서 anchor 가 위쪽 절반이면 아래)."""
+        try:
+            d = self.ctl.conf().get("drawer_dir", "auto")
+        except Exception:                                            # noqa: BLE001
+            d = "auto"
+        if d == "down":
+            return True
+        if d == "up":
+            return False
+        return anchor.center().y() < scr.top() + scr.height() / 2.0
+
     def place_above(self, anchor, gap=None, scr=None):
-        """anchor(화면 좌표 사각형) 위에 가운데 맞춰 놓되 화면 안으로 맞춰요."""
+        """anchor(화면 좌표 사각형) 위에 가운데 맞춰 놓되 화면 안으로 맞춰요. 독·상태 막대가 화면 위쪽에 있으면 아래에 놓아요."""
         scr = scr or self.ctl.screen_rect()
+        if self._go_below(anchor, scr):
+            self.place_below(anchor, gap, scr)
+            return
         gap = round((gap if gap is not None else 10) * self.ue)
         left = M.clamp_left(anchor.center().x(), self.cw, scr.left(), scr.right() + 1)
-        self.move(round(left) - self.sh, round(anchor.top() - gap - self.ch) - self.sh)
+        self.move(round(left) - self.sh, max(scr.top(), round(anchor.top() - gap - self.ch)) - self.sh)
 
     def place_below(self, anchor, gap=None, scr=None):
         scr = scr or self.ctl.screen_rect()
         gap = round((gap if gap is not None else 10) * self.ue)
         left = M.clamp_left(anchor.center().x(), self.cw, scr.left(), scr.right() + 1)
-        self.move(round(left) - self.sh, round(anchor.bottom() + gap) - self.sh)
+        self.move(round(left) - self.sh, min(round(anchor.bottom() + gap), scr.bottom() + 1 - self.ch) - self.sh)
 
     # --- 나타남·사라짐 ---
     def appear(self, ms=110):
@@ -382,13 +398,15 @@ class DrawerPanel(GlassPopup):
         self.press = None
         self.drag_over = False                              # 독의 아이콘을 끌어서 이 위에 올려 둔 상태
 
-    def show_entries(self, entries, anchor_x, top):
-        """top = 서랍 윗변(화면 좌표). 아이콘 한 줄 + 아래 한 줄(이름·안내)."""
+    def show_entries(self, entries, anchor_x, top, add=None):
+        """top = 서랍 윗변(화면 좌표). 아이콘 한 줄 + 아래 한 줄(이름·안내). 맨 끝의 + 칸을 누르면 add() 를 불러 프로그램을 더해요."""
         ue = self.ue
         self.radius = 16 * ue
         self.entries = list(entries)
-        n = max(1, len(self.entries))
-        self.resize_content(max(190.0, 12 + n * (34 + 10) - 10 + 12) * ue if self.entries else 210 * ue, 66 * ue)
+        self.add = add
+        n = len(self.entries) + (1 if add else 0)
+        n = max(1, n)
+        self.resize_content(max(190.0, 12 + n * (34 + 10) - 10 + 12) * ue, 66 * ue)
         scr = self.ctl.screen_rect()
         left = M.clamp_left(anchor_x, self.cw, scr.left(), scr.right() + 1)
         self.move(round(left) - self.sh, round(top) - self.sh)
@@ -396,9 +414,12 @@ class DrawerPanel(GlassPopup):
         self.appear(100)
         self.update()
 
+    def n_cells(self):
+        return len(self.entries) + (1 if getattr(self, "add", None) else 0)
+
     def cell(self, i):
         ue = self.ue
-        total = len(self.entries) * (34 + 10) - 10
+        total = self.n_cells() * (34 + 10) - 10
         x0 = (self.cw / ue - total) / 2
         return QRectF(self.sh + (x0 + i * 44) * ue, self.sh + 9 * ue, 34 * ue, 34 * ue)
 
@@ -408,7 +429,18 @@ class DrawerPanel(GlassPopup):
             p.setPen(QPen(P["accent"], 2 * ue))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(r.adjusted(1, 1, -1, -1), self.radius, self.radius)
-        label = "여기에 놓으면 서랍에 들어가요" if self.drag_over else ("서랍이 비었어요. 독의 아이콘을 여기로 끌어 놓으세요" if not self.entries else "")
+        label = "여기에 놓으면 서랍에 들어가요" if self.drag_over else ("서랍이 비었어요. + 를 누르거나 독의 아이콘을 끌어 놓으세요" if not self.entries else "")
+        if getattr(self, "add", None):                                  # 맨 끝 + 칸
+            c = self.cell(len(self.entries))
+            hot = self.hot == len(self.entries)
+            p.setPen(QPen(P["sub"], 1.4 * ue, Qt.DashLine))
+            p.setBrush(P["card_hot"] if hot else P["card"])
+            p.drawRoundedRect(c, 9 * ue, 9 * ue)
+            p.setPen(QPen(P["text"], 2.0 * ue, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(c.center().x() - 7 * ue, c.center().y()), QPointF(c.center().x() + 7 * ue, c.center().y()))
+            p.drawLine(QPointF(c.center().x(), c.center().y() - 7 * ue), QPointF(c.center().x(), c.center().y() + 7 * ue))
+            if hot:
+                label = "프로그램 추가"
         for i, e in enumerate(self.entries):
             c = self.cell(i)
             if self.hot == i:
@@ -421,12 +453,14 @@ class DrawerPanel(GlassPopup):
         draw_text(p, QRectF(r.left() + 8 * ue, r.bottom() - 22 * ue, r.width() - 16 * ue, 16 * ue), label or "끌어서 독으로 옮길 수 있어요", 10.5 * ue, P["sub"], False, Qt.AlignCenter)
 
     def _hit(self, pos):
-        for i in range(len(self.entries)):
+        for i in range(self.n_cells()):
             if self.cell(i).adjusted(-5 * self.ue, -4 * self.ue, 5 * self.ue, 4 * self.ue).contains(pos):
                 return i
         return None
 
     def mouseMoveEvent(self, e):
+        if self.press is not None and self.press.get("plus"):
+            return
         if self.press is not None and e.buttons() & Qt.LeftButton:
             gp = e.globalPosition()
             d = gp - self.press["g"]
@@ -444,6 +478,10 @@ class DrawerPanel(GlassPopup):
 
     def mousePressEvent(self, e):
         h = self._hit(e.position())
+        if h is not None and h >= len(self.entries):                       # + 칸
+            if e.button() == Qt.LeftButton and self.add:
+                self.press = {"i": h, "g": e.globalPosition(), "plus": True}
+            return
         if e.button() == Qt.RightButton and h is not None:
             self.ctl.drawer_context(self.entries[h], e.globalPosition())
         elif e.button() == Qt.LeftButton and h is not None:
@@ -452,6 +490,10 @@ class DrawerPanel(GlassPopup):
     def mouseReleaseEvent(self, e):
         pr, self.press = self.press, None
         if pr is None:
+            return
+        if pr.get("plus"):
+            if e.button() == Qt.LeftButton and self._hit(e.position()) == pr["i"] and self.add:
+                self.add()
             return
         if pr.get("drag"):
             self.ctl.drag_end(e.globalPosition())
@@ -706,9 +748,10 @@ class SearchPopup(GlassPopup):
     focusable = True
     W, PAD, IN_H, ROW_H, MAXR = 440.0, 12.0, 40.0, 34.0, 8
 
-    def __init__(self, ctl, anchor, find, launch, on_closed=None):
+    def __init__(self, ctl, anchor, find, launch, on_closed=None, mode="dock", dx=0, dy=0):
         super().__init__(ctl)
         self.anchor, self.find, self.launch, self.on_closed = anchor, find, launch, on_closed
+        self.mode, self.dx, self.dy = mode, int(dx), int(dy)           # 위치: dock(독 옆) / center(화면 가운데) / top(화면 위쪽), 그리고 px 옮김
         self.hits, self.sel = [], 0
         self.closing = False
         self._was_active = False
@@ -735,9 +778,18 @@ class SearchPopup(GlassPopup):
         ue = self.ue
         self.resize_content(self.W * ue, self._h(len(self.hits)) * ue)
         scr = self.ctl.screen_rect()
-        left = M.clamp_left(self.anchor.center().x(), self.cw, scr.left(), scr.right() + 1)
-        top = self.anchor.top() - round(14 * ue) - round(self._h(self.MAXR) * ue)          # 맨 윗줄(입력칸) 자리는 고정, 결과만 아래로 늘어나요
-        self.move(round(left) - self.sh, max(scr.top(), top) - self.sh)
+        cx = self.anchor.center().x()
+        if self.mode == "center":
+            cx, top = scr.center().x(), scr.top() + round(scr.height() * 0.30)
+        elif self.mode == "top":
+            cx, top = scr.center().x(), scr.top() + round(90 * ue)
+        elif self.ctl.flip or self._go_below(self.anchor, scr):               # 독이 위쪽: 독 아래에서 시작해서 결과가 아래로 늘어나요
+            top = self.anchor.bottom() + round(14 * ue)
+        else:
+            top = self.anchor.top() - round(14 * ue) - round(self._h(self.MAXR) * ue)          # 맨 윗줄(입력칸) 자리는 고정, 결과만 아래로 늘어나요
+        left = M.clamp_left(cx + self.dx, self.cw, scr.left(), scr.right() + 1)
+        top = max(scr.top(), min(top + self.dy, scr.bottom() + 1 - round(self._h(self.MAXR) * ue)))
+        self.move(round(left) - self.sh, top - self.sh)
         self.edit.setGeometry(round(self.sh + (self.PAD + 32) * ue), round(self.sh + self.PAD * ue), round((self.W - 2 * self.PAD - 32) * ue), round(self.IN_H * ue))
 
     def row_rect(self, i):
@@ -1055,11 +1107,14 @@ class StatusBar(GlassPopup):
     """화면 오른쪽 아래의 작은 막대: 날씨(현재 기온), 장치 배터리(가장 낮은 값), 소리. 작업 표시줄을 숨기면 사라지는 날씨·볼륨·배터리 표시를 대신해요.
     소리 칸: 누르면 마스터 볼륨 창이 열리고(음소거 켜기/끄기·음량 조절), 마우스 휠로 5%씩 조절. 배터리 자세한 내용은 오른쪽 아래 모서리에 마우스를 올리면 뜨는 배터리 팝업을 써요."""
     H, PAD, GAP = 40.0, 8.0, 2.0
-    ICON_W, MIN_W = 38.0, 54.0                                     # 아이콘 칸 너비, 칸 최소 너비 (단위)
+    ICON_W, MIN_W, TRAY_W = 38.0, 54.0, 30.0                       # 아이콘 칸 너비, 칸 최소 너비, 트레이 단추 너비 (단위)
 
-    def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None):
+    def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None, on_open_music=None, on_tray=None):
         super().__init__(ctl)
         self.on_mute, self.on_volume, self.on_open_volume = on_mute, on_volume, on_open_volume
+        self.on_open_music, self.on_tray = on_open_music, on_tray
+        self.tray = True
+        self._press = None
         self.ue_last = 0.0
         self.batt, self.vol, self.muted = None, -1, False          # 배터리 % (없으면 None), 음량 % (모르면 -1), 음소거
         self.wx = None                                             # 날씨 (기온, 상태) — 아직 못 받았으면 None
@@ -1076,13 +1131,23 @@ class StatusBar(GlassPopup):
     def _calc_widths(self):
         ue = self.ue
         px = round(14 * ue)
-        return [max(self.MIN_W, self.ICON_W + text_w(t, px) / max(ue, 0.01) + 6) for t in self.labels()]
+        w = [max(self.MIN_W, self.ICON_W + text_w(t, px) / max(ue, 0.01) + 6) for t in self.labels()]
+        if self.tray:
+            w.append(self.TRAY_W)
+        return w
+
+    def set_tray(self, on):
+        on = bool(on)
+        if on != self.tray:
+            self.tray = on
+            self.relayout()
+            self.update()
 
     def relayout(self):
         ue = self.ue
         self.radius = 16 * ue
         self.tws = self._calc_widths()
-        self.resize_content((self.PAD * 2 + sum(self.tws) + self.GAP * 2) * ue, self.H * ue)
+        self.resize_content((self.PAD * 2 + sum(self.tws) + self.GAP * (len(self.tws) - 1)) * ue, self.H * ue)
 
     def set_spacing(self, gap, pad):
         gap, pad = float(gap), float(pad)
@@ -1136,6 +1201,12 @@ class StatusBar(GlassPopup):
         self._speaker_icon(p, QRectF(t1.left() + 8 * ue, t1.center().y() - 9 * ue, 22 * ue, 18 * ue), self.vol, self.muted, txt)
         label = "--" if self.vol < 0 else ("음소거" if self.muted else f"{self.vol}%")
         draw_text(p, t1.adjusted(38 * ue, 0, 0, 0), label, 14 * ue, txt, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+        if self.tray and len(self.tws) > 3:                            # 트레이(숨겨진 아이콘) 단추: ^
+            t3 = self.tile(3).translated(-self.sh + r.left(), -self.sh + r.top())
+            c = t3.center()
+            p.setPen(QPen(txt, 1.8 * ue, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline([QPointF(c.x() - 5 * ue, c.y() + 2.4 * ue), QPointF(c.x(), c.y() - 2.6 * ue), QPointF(c.x() + 5 * ue, c.y() + 2.4 * ue)])
 
     @staticmethod
     def _battery_icon(p, r, pct, low, col):
@@ -1175,15 +1246,217 @@ class StatusBar(GlassPopup):
                 rr = (4 + 3 * i) * u
                 p.drawArc(QRectF(x + 9 * u - rr + 2 * u, cy - rr, rr * 2, rr * 2), -45 * 16, 90 * 16)
 
+    def _tile_at(self, pos):
+        for i in (2, 3):
+            if i < len(self.tws) and self.tile(i).contains(pos):
+                return i
+        return None
+
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and self.tile(2).contains(e.position()):
-            if self.on_open_volume:
-                self.on_open_volume()                       # 소리 칸 누르면 마스터 볼륨 창 (음소거는 그 창의 스피커 단추)
+        pos = e.position()
+        if e.button() == Qt.RightButton:
+            if self._tile_at(pos) == 2 and self.on_open_volume:
+                self.on_open_volume()                       # 소리 칸 오른쪽 클릭: 마스터 볼륨 창 (음소거는 그 창의 스피커 단추)
+            return
+        if e.button() == Qt.LeftButton:
+            self._press = {"g": e.globalPosition(), "moved": False}
+
+    def mouseMoveEvent(self, e):
+        pr = self._press
+        if pr is not None and e.buttons() & Qt.LeftButton:
+            gp = e.globalPosition()
+            if not pr["moved"]:
+                d = gp - pr["g"]
+                if math.hypot(d.x(), d.y()) > 8 * self.ue + 1 and self.ctl.move_begin(pr["g"], "status"):      # 막대를 끌면 옮겨져요
+                    pr["moved"] = True
+            if pr["moved"]:
+                self.ctl.move_to(gp)
+            return
+        self.setCursor(Qt.PointingHandCursor if self._tile_at(e.position()) is not None else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        pr, self._press = self._press, None
+        if pr is None or e.button() != Qt.LeftButton:
+            return
+        if pr["moved"]:
+            self.ctl.move_end()
+            return
+        t = self._tile_at(e.position())
+        if t == 2:                                          # 소리 칸 왼쪽 클릭: 음악 조절 창
+            if self.on_open_music:
+                self.on_open_music()
+            elif self.on_open_volume:
+                self.on_open_volume()
             elif self.on_mute:
                 self.on_mute()
+        elif t == 3 and self.on_tray:
+            self.on_tray()
 
     def wheelEvent(self, e):
         if self.on_volume and self.vol >= 0 and self.tile(2).contains(e.position()):
             step = 5 if e.angleDelta().y() > 0 else -5
             self.on_volume(max(0, min(100, self.vol + step)))
             e.accept()
+
+
+# ───────────────────────── 음악 조절 창 ─────────────────────────
+class MusicPopup(VolumePopup):
+    """상태 막대의 소리 칸을 왼쪽 클릭하면 뜨는 음악 조절 창: 앨범 그림, 제목·가수, 진행 막대, 이전·재생/멈춤·다음.
+    닫는 방식은 볼륨 창과 같아요 (다른 곳을 누르거나 Esc). 재생 정보가 없으면 음악 앱 열기 단추가 나와요."""
+    W, H = 320.0, 150.0
+
+    def __init__(self, ctl, anchor, on_closed=None):
+        GlassPopup.__init__(self, ctl)
+        self.anchor, self.on_closed = anchor, on_closed
+        self.info, self._thumb, self._pm, self._sig = {}, None, None, None
+        self.hot = None
+        self.closing = False
+        self._was_active = False
+        self._born = time.monotonic()
+        self.radius = 20 * self.ue
+        self.resize_content(self.W * self.ue, self.H * self.ue)
+        self.place_above(anchor, 12)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.appear(110)
+        self.activateWindow()
+        QTimer.singleShot(1200, self._never_active)
+
+    def set_info(self, info, thumb):
+        info = dict(info or {})
+        sig = (info.get("title"), info.get("artist"), bool(info.get("playing")), int(info.get("pos") or 0), id(thumb))
+        if sig == self._sig:
+            return
+        self._sig = sig
+        self.info = info
+        if thumb is not self._thumb:
+            self._thumb = thumb
+            self._pm = None
+            if thumb:
+                pm = QPixmap()
+                if pm.loadFromData(bytes(thumb)):
+                    self._pm = pm
+        self.update()
+
+    def btns(self):
+        ue, c = self.ue, self.content_rect()
+        cy = c.top() + 124 * ue
+        mid = c.center().x()
+        return {"prev": QRectF(mid - 70 * ue, cy - 18 * ue, 36 * ue, 36 * ue), "play": QRectF(mid - 22 * ue, cy - 22 * ue, 44 * ue, 44 * ue),
+                "next": QRectF(mid + 34 * ue, cy - 18 * ue, 36 * ue, 36 * ue)}
+
+    @staticmethod
+    def _fmt(sec):
+        sec = int(max(0, sec or 0))
+        return f"{sec // 60}:{sec % 60:02d}"
+
+    def draw(self, p, r, P):
+        ue = self.ue
+        txt = QColor(P["text"])
+        soft = QColor(txt.red(), txt.green(), txt.blue(), 150)
+        has = bool(self.info.get("title"))
+        art = QRectF(r.left() + 16 * ue, r.top() + 16 * ue, 64 * ue, 64 * ue)
+        if self._pm is not None:
+            clip = QPainterPath()
+            clip.addRoundedRect(art, 10 * ue, 10 * ue)
+            p.save()
+            p.setClipPath(clip)
+            p.drawPixmap(art, self._pm, QRectF(self._pm.rect()))
+            p.restore()
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(P["card"])
+            p.drawRoundedRect(art, 10 * ue, 10 * ue)
+            draw_text(p, art, "♪", 26 * ue, soft, False, Qt.AlignCenter, elide=False)
+        tx = QRectF(art.right() + 12 * ue, r.top() + 18 * ue, r.right() - art.right() - 28 * ue, 22 * ue)
+        draw_text(p, tx, self.info.get("title") if has else "재생 중인 음악이 없어요", 14 * ue, txt, True, Qt.AlignLeft | Qt.AlignVCenter, elide=True)
+        draw_text(p, tx.translated(0, 24 * ue), (self.info.get("artist") or "") if has else "아래 단추로 음악 앱을 열어요", 12 * ue, soft, False, Qt.AlignLeft | Qt.AlignVCenter, elide=True)
+        pos, dur = self.info.get("pos"), self.info.get("dur")
+        by = r.top() + 98 * ue
+        left, right = r.left() + 16 * ue + 30 * ue, r.right() - 16 * ue - 30 * ue
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(txt.red(), txt.green(), txt.blue(), 45))
+        p.drawRoundedRect(QRectF(left, by - 2 * ue, right - left, 4 * ue), 2 * ue, 2 * ue)
+        if pos is not None and dur:
+            p.setBrush(QColor("#0a84ff"))
+            p.drawRoundedRect(QRectF(left, by - 2 * ue, (right - left) * max(0.0, min(1.0, pos / dur)), 4 * ue), 2 * ue, 2 * ue)
+            draw_text(p, QRectF(r.left() + 12 * ue, by - 9 * ue, 34 * ue, 18 * ue), self._fmt(pos), 10.5 * ue, soft, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+            draw_text(p, QRectF(r.right() - 46 * ue, by - 9 * ue, 34 * ue, 18 * ue), self._fmt(dur), 10.5 * ue, soft, False, Qt.AlignRight | Qt.AlignVCenter, elide=False)
+        b = self.btns()
+        for name in ("prev", "next"):
+            rc = b[name]
+            if self.hot == name:
+                p.setPen(Qt.NoPen)
+                p.setBrush(P["card_hot"])
+                p.drawEllipse(rc)
+            c = rc.center()
+            sgn = -1 if name == "prev" else 1
+            p.setPen(Qt.NoPen)
+            p.setBrush(txt if has else soft)
+            tri = QPolygonF([QPointF(c.x() - sgn * 7 * ue, c.y() - 7 * ue), QPointF(c.x() - sgn * 7 * ue, c.y() + 7 * ue), QPointF(c.x() + sgn * 3 * ue, c.y())])
+            p.drawPolygon(tri)
+            p.drawRect(QRectF(c.x() + sgn * 4.5 * ue - 1.2 * ue, c.y() - 7 * ue, 2.4 * ue, 14 * ue))
+        rc = b["play"]
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#0a84ff") if self.hot != "play" else QColor("#3b9cff"))
+        p.drawEllipse(rc)
+        c = rc.center()
+        p.setBrush(QColor("white"))
+        if has and self.info.get("playing"):
+            p.drawRoundedRect(QRectF(c.x() - 7 * ue, c.y() - 8 * ue, 5 * ue, 16 * ue), 1.5 * ue, 1.5 * ue)
+            p.drawRoundedRect(QRectF(c.x() + 2 * ue, c.y() - 8 * ue, 5 * ue, 16 * ue), 1.5 * ue, 1.5 * ue)
+        else:
+            p.drawPolygon(QPolygonF([QPointF(c.x() - 5 * ue, c.y() - 9 * ue), QPointF(c.x() - 5 * ue, c.y() + 9 * ue), QPointF(c.x() + 9 * ue, c.y())]))
+
+    def _btn_at(self, pos):
+        for k, rc in self.btns().items():
+            if rc.adjusted(-4 * self.ue, -4 * self.ue, 4 * self.ue, 4 * self.ue).contains(pos):
+                return k
+        return None
+
+    def _act(self, name):
+        main = self.ctl.main
+        if not self.info.get("title"):                       # 재생 정보가 없으면 음악 앱을 열어요
+            main.launch_music()
+            return
+        if name == "play":
+            media.send_media_key(media.VK_MEDIA_PLAY_PAUSE)
+            self.info["playing"] = not self.info.get("playing")
+            self._sig = None
+            self.update()
+        else:
+            main.music_cmd(name)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            k = self._btn_at(e.position())
+            if k:
+                self._act(k)
+
+    def mouseMoveEvent(self, e):
+        k = self._btn_at(e.position())
+        if k != self.hot:
+            self.hot = k
+            self.setCursor(Qt.PointingHandCursor if k else Qt.ArrowCursor)
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        pass
+
+    def wheelEvent(self, e):
+        step = 5 if e.angleDelta().y() > 0 else -5
+        main = self.ctl.main
+        pct = main.vstate[0]
+        if pct >= 0:
+            main.vol.set_percent(max(0, min(100, pct + step)))
+        e.accept()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k == Qt.Key_Escape:
+            self.close_now()
+        elif k == Qt.Key_Space and self.info.get("title"):
+            self._act("play")
+        elif k == Qt.Key_Left:
+            self._act("prev")
+        elif k == Qt.Key_Right:
+            self._act("next")
