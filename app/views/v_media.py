@@ -33,6 +33,7 @@ class MusicView(BaseView):
         self.phase, self.amp = 0.0, 0.0
         self.vol, self.vol_found = -1, True
         self.on_volume = None
+        self.on_cmd = None                              # (이름, 값) 명령을 내보내요: next·prev·shuffle·repeat·local_repeat
         self.on_launch = None                           # 재생 중인 곡이 없을 때 재생을 누르면 유튜브 뮤직을 열고 재생까지 이어 줘요
         self.drag = None
         self.animating = False
@@ -105,7 +106,29 @@ class MusicView(BaseView):
             return
         name = self.hit_at(self.lpos(e))
         if name in ("prev", "next"):
-            media.send_media_key(media.VK_MEDIA_PREV if name == "prev" else media.VK_MEDIA_NEXT)
+            if self.on_cmd:
+                self.on_cmd(name, None)
+            else:
+                media.send_media_key(media.VK_MEDIA_PREV if name == "prev" else media.VK_MEDIA_NEXT)
+        elif name == "shuffle":
+            if self.on_cmd and self.info.get("can_shuffle"):
+                on = not bool(self.info.get("shuffle"))
+                self.info["shuffle"] = on                                 # 앱이 알려 주기 전에 먼저 보여 줘요
+                self.on_cmd("shuffle", on)
+                self.update()
+        elif name == "repeat":
+            nxt = self.next_repeat()
+            if self.on_cmd:
+                if nxt == "local":
+                    self.info["local_repeat"] = True
+                    self.on_cmd("local_repeat", True)
+                elif nxt == "off" and self.info.get("local_repeat"):
+                    self.info["local_repeat"] = False
+                    self.on_cmd("local_repeat", False)
+                else:
+                    self.info["repeat"] = nxt
+                    self.on_cmd("repeat", nxt)
+                self.update()
         elif name == "play" and self.on_launch and not self.info.get("title") and not self.info.get("error"):
             self.on_launch()                                      # 재생 정보가 아직 없음 = 열려 있는 음악 앱이 없음 → 앱을 열고 자동 재생
         elif name == "play":
@@ -119,6 +142,19 @@ class MusicView(BaseView):
                 self._set_vol(self._vol_at(self.lpos(e).x()))
         else:
             e.ignore()
+
+    def repeat_state(self):
+        """지금 반복 상태: "off" · "one" · "all"."""
+        if self.info.get("local_repeat"):
+            return "one"
+        return self.info.get("repeat") or "off"
+
+    def next_repeat(self):
+        """누를 때마다 바뀌는 순서. 앱이 반복 설정을 지원하면 끔 → 전체 → 한 곡 → 끔, 지원하지 않으면 끔 ↔ 한 곡(위젯이 직접 처리)."""
+        cur = self.repeat_state()
+        if self.info.get("can_repeat"):
+            return {"off": "all", "all": "one", "one": "off"}[cur]
+        return "off" if cur == "one" else "local"
 
     def _set_vol(self, pct):
         self.vol = pct
@@ -218,6 +254,17 @@ class MusicView(BaseView):
             self.add_hit(QRectF(cx + dx - r, cy - r, 2 * r, 2 * r), name)
         draw_transport_icon(p, "pause" if playing else "play", cx, cy, r * 1.25, T.text)
         self.add_hit(QRectF(cx - r, cy - r, 2 * r, 2 * r), "play")
+        ex = spread + r * 2.6                                     # 셔플(왼쪽)·반복(오른쪽): 자리가 넉넉할 때만
+        if cx - ex - r >= 2 and cx + ex + r <= self.lw - 2:
+            on = bool(self.info.get("shuffle"))
+            col = QColor(T.accent) if on else QColor(T.text3)
+            if not on and not self.info.get("can_shuffle"):
+                col.setAlpha(110)                                 # 이 앱은 셔플을 바꿀 수 없다고 알려 옴 (또는 아직 모름)
+            draw_transport_icon(p, "shuffle", cx - ex, cy, r * 0.95, col)
+            self.add_hit(QRectF(cx - ex - r, cy - r, 2 * r, 2 * r), "shuffle")
+            st = self.repeat_state()
+            draw_transport_icon(p, "repeat1" if st == "one" else "repeat", cx + ex, cy, r * 0.95, QColor(T.accent) if st != "off" else QColor(T.text3))
+            self.add_hit(QRectF(cx + ex - r, cy - r, 2 * r, 2 * r), "repeat")
 
     def _volume(self, p, x0, x1, cy):
         if not self.opt("show_volume", True):

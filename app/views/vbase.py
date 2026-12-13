@@ -373,6 +373,39 @@ def draw_transport_icon(p, kind, cx, cy, size, color):
             tri.lineTo(cx + off - d * h * 0.45, cy + h * 0.8)
             tri.closeSubpath()
             p.drawPath(tri)
+    elif kind in ("shuffle", "repeat", "repeat1"):
+        pen = QPen(QColor(color), max(1.4, size * 0.09))
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        w, k = size * 0.62, size * 0.30
+        a = size * 0.16
+        if kind == "shuffle":                                    # 엇갈리는 두 화살표
+            for y0, y1 in ((-k, k), (k, -k)):
+                path = QPainterPath()
+                path.moveTo(cx - w, cy + y0)
+                path.cubicTo(cx - w * 0.1, cy + y0, cx + w * 0.1, cy + y1, cx + w, cy + y1)
+                p.drawPath(path)
+                p.drawLine(QPointF(cx + w - a, cy + y1 - a), QPointF(cx + w, cy + y1))
+                p.drawLine(QPointF(cx + w - a, cy + y1 + a), QPointF(cx + w, cy + y1))
+        else:                                                    # 반복: 돌아가는 화살표 (한 곡이면 가운데에 1)
+            loop = QPainterPath()
+            loop.addRoundedRect(QRectF(cx - w, cy - k, 2 * w, 2 * k), k * 0.9, k * 0.9)
+            p.drawPath(loop)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            tri = QPainterPath()
+            tri.moveTo(cx + a * 1.5, cy - k - a * 1.1)
+            tri.lineTo(cx + a * 1.5, cy - k + a * 1.1)
+            tri.lineTo(cx + a * 3.2, cy - k)
+            tri.closeSubpath()
+            p.setBrush(QColor(color))
+            p.drawPath(tri)
+            if kind == "repeat1":
+                p.setPen(QPen(QColor(color), max(1.4, size * 0.1)))
+                p.drawLine(QPointF(cx - a * 0.2, cy - k * 0.45), QPointF(cx + a * 0.4, cy - k * 0.75))
+                p.drawLine(QPointF(cx + a * 0.4, cy - k * 0.75), QPointF(cx + a * 0.4, cy + k * 0.55))
     elif kind == "play":
         tri = QPainterPath()
         tri.moveTo(cx - h * 0.45, cy - h * 0.8)
