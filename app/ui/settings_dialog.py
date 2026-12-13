@@ -5,9 +5,10 @@ import json
 import sys
 
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
-                               QVBoxLayout, QWidget, QFileDialog)
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
+                               QStackedWidget, QVBoxLayout, QWidget, QFileDialog)
 
 import calendar_sync
 import layout_store as LS
@@ -17,6 +18,7 @@ from chime import PLACES
 from common import BASE, load_json
 from settings_apps import AppsTab
 from settings_cals import CalendarsTab
+from settings_dockapps import DockAppsTab
 from settings_places import PlacesTab
 from settings_status import BackupTab, StatusTab
 from nowheel import protect
@@ -70,6 +72,56 @@ def hline():
     return ln
 
 
+def _adopt(widget_or_layout, page_layout):
+    if isinstance(widget_or_layout, QWidget):
+        page_layout.addWidget(widget_or_layout)
+    else:
+        page_layout.addLayout(widget_or_layout)
+
+
+def split_sections(w):
+    """한 화면에 길게 이어진 설정을 제목(UI.title) 기준으로 잘라 [(제목, 화면)] 으로 돌려줘요. 구분선·빈 공간은 버려요."""
+    lay = w.layout()
+    groups, cur = [], None
+    while lay.count():
+        it = lay.takeAt(0)
+        wd, sub = it.widget(), it.layout()
+        if wd is not None and isinstance(wd, QLabel) and wd.property("title"):
+            cur = [wd.text(), [wd]]
+            groups.append(cur)
+            continue
+        if wd is not None and isinstance(wd, QFrame) and wd.frameShape() == QFrame.HLine:
+            wd.deleteLater()
+            continue
+        if wd is None and sub is None:                          # 빈 공간
+            continue
+        if cur is None:
+            cur = ["", []]
+            groups.append(cur)
+        cur[1].append(wd if wd is not None else sub)
+    out = []
+    for title, items in groups:
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(6, 6, 6, 6)
+        for x in items:
+            _adopt(x, pl)
+        page._src = w                                          # 원래 화면을 붙들어 둬요 (안의 글 칸이 함께 사라지지 않게)
+        out.append((title, page))
+    return out
+
+
+def stack(*pages):
+    """잘라 낸 화면 여러 개를 세로로 이어 한 화면으로 만들어요."""
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    for p in pages:
+        lay.addWidget(p)
+    lay.addStretch(1)
+    return box
+
+
 class SettingsDialog(BackWhenInactive, QDialog):
     def __init__(self, ctl):
         super().__init__()
@@ -83,25 +135,80 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.dplace_id = None
         self.setWindowTitle("위젯 설정")
         UI.apply(self)
-        self.resize(800, 680)
+        self.resize(940, 760)
         self.places_tab = PlacesTab(cfg)
         self.cals_tab = CalendarsTab()
         self.apps_tab = AppsTab(cfg)
         self.status_tab = StatusTab(ctl)
         self.backup_tab = BackupTab(ctl, self)
         self.backup_tab.restored.connect(self.accept)
-        tabs = QTabWidget()
-        tabs.addTab(scrolled(self.tab_general(cfg)), "일반")
-        tabs.addTab(scrolled(self.tab_pos(cfg)), "위치·크기")
-        tabs.addTab(scrolled(self.tab_dock(cfg)), "독")
-        tabs.addTab(scrolled(self.places_tab), "날씨 장소")
-        tabs.addTab(scrolled(self.cals_tab), "캘린더")
-        tabs.addTab(scrolled(self.apps_tab), "연결·앱")
-        tabs.addTab(self.status_tab, "상태 점검")
-        tabs.addTab(self.backup_tab, "백업")
+        gen = dict(split_sections(self.tab_general(cfg)))
+        pos = dict(split_sections(self.tab_pos(cfg)))
+        dock = dict(split_sections(self.tab_dock(cfg)))
+        self.dockapps_tab = DockAppsTab(ctl)
         self._auto_state = self.auto.isChecked()          # 마지막으로 레지스트리에 반영한 '자동 실행' 상태 (바뀔 때만 다시 써요)
+        # (묶음 이름, 페이지 이름, 화면, 값 바꾸면 바로 반영할 화면인지, 스크롤 여부)
+        nav = [
+            ("화면", "모양", gen["모양"], True, True),
+            ("화면", "위치·크기", stack(pos["위치·크기"], pos["격자와 애니메이션"]), True, True),
+            ("화면", "나타남·숨김", stack(gen["나타나는 방식"], pos["위젯이 나타나고 사라지기"]), True, True),
+            ("화면", "전체 화면에서", gen["작업 중 오작동 방지"], True, True),
+            ("화면", "마우스 올리면 팝업", gen["마우스를 올리면 나타나는 팝업"], True, True),
+            ("독", "독 기본", dock["독"], True, True),
+            ("독", "독 위치", dock["독 위치"], True, True),
+            ("독", "독 숨김", dock["독이 내려가는 때"], True, True),
+            ("독", "독 프로그램", self.dockapps_tab, False, True),
+            ("독", "서랍·미리보기", dock["서랍·미리보기"], True, True),
+            ("독", "키·검색창", dock["키·검색창"], True, True),
+            ("독", "상태 막대", dock["상태 막대"], True, True),
+            ("알림", "정시 알림", gen["정시 알림"], True, True),
+            ("알림", "에어팟", gen["에어팟 팝업"], True, True),
+            ("연결", "날씨 장소", self.places_tab, False, True),
+            ("연결", "캘린더", self.cals_tab, False, True),
+            ("연결", "연결·앱", self.apps_tab, False, True),
+            ("관리", "업데이트·시작", stack(gen["자동 업데이트"], gen["시작"]), True, True),
+            ("관리", "상태 점검", self.status_tab, False, False),
+            ("관리", "백업", self.backup_tab, False, False),
+        ]
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setFixedWidth(176)
+        self.nav.setFocusPolicy(Qt.NoFocus)
+        self.stack = QStackedWidget()
+        self._rows = {}
+        live_pages, last = [], None
+        for group, label, page, live, scroll in nav:
+            if hasattr(page, "_src"):
+                page = stack(page)                              # 맨 아래에 빈 공간을 둬서 위쪽부터 차곡차곡 쌓이게 해요
+            if group != last:
+                last = group
+                h = QListWidgetItem(group)
+                h.setFlags(Qt.NoItemFlags)
+                f = h.font()
+                f.setPointSizeF(max(7.5, f.pointSizeF() - 1.5))
+                f.setBold(True)
+                h.setFont(f)
+                h.setForeground(QColor("#9ca3af"))
+                self.nav.addItem(h)
+            it = QListWidgetItem(label)
+            self.nav.addItem(it)
+            self._rows[self.nav.row(it)] = self.stack.count()
+            self.stack.addWidget(scrolled(page) if scroll else page)
+            if live:
+                live_pages.append(page)
+        self.nav.currentRowChanged.connect(lambda r: self.stack.setCurrentIndex(self._rows[r]) if r in self._rows else None)
+        self.nav.setCurrentRow(min(self._rows))
+        self.backup_tab.restored.connect(self.accept)
         lay = QVBoxLayout(self)
-        lay.addWidget(tabs)
+        body = QHBoxLayout()
+        body.addWidget(self.nav)
+        pane = QFrame()
+        pane.setObjectName("pane")
+        pl = QVBoxLayout(pane)
+        pl.setContentsMargins(4, 4, 4, 4)
+        pl.addWidget(self.stack)
+        body.addWidget(pane, 1)
+        lay.addLayout(body, 1)
         row = QHBoxLayout()
         self.note = QLabel()
         self.note.setProperty("hint", True)
@@ -119,10 +226,10 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.live.setSingleShot(True)
         self.live.setInterval(350)
         self.live.timeout.connect(self.live_apply)
+        self.dockapps_tab.changed.connect(self.live.start)
         if cfg.get("auto_update") and str(cfg.get("update_repo") or "").strip():                      # 저장소가 적혀 있으면 열 때 새 버전이 있는지 한 번 확인해요
             QTimer.singleShot(600, self.peek_update)
-        for i in range(6):
-            page = tabs.widget(i).widget()
+        for page in live_pages:
             for c in page.findChildren(QComboBox):
                 c.currentIndexChanged.connect(self.live.start)
             for c in page.findChildren(QSpinBox) + page.findChildren(QDoubleSpinBox):
@@ -343,13 +450,17 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(f6, "알림 시각 목록", trow, "시각을 고르고 '시간 추가'를 누르세요. 여러 개 넣을 수 있고, 저장하면 적용돼요.")
         UI.row(f6, "나타나는 위치", self.chime_place, "위쪽은 위에서 내려오고, 아래쪽은 아래에서 올라와요. 위젯이 있는 모니터에 나타나요.")
         UI.row(f6, "크기", self.chime_size, "알림 상자의 크기예요 (위젯 크기에 이 비율을 곱해요). 100%가 기본이에요.")
-        UI.row(f6, "색", crow, "비워 두면(무지개 원) 테마 색을 써요. 누르면 색을 고르는 창이 열려요.")
-        UI.row(f6, "배경 투명도", self.chime_op, "배경 상자의 불투명도예요. 낮을수록 투명하고 글자는 그대로 또렷해요.")
-        UI.row(f6, "머무는 시간", self.chime_hold, "들어온 뒤 사라지기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 사라져요.")
-        UI.row(f6, "사라지는 방식", self.chime_exit, "기본은 제자리에서 서서히 투명해지는 페이드 아웃이에요.")
-        UI.row(f6, "사라지는 시간", self.chime_fade, "페이드 아웃에 걸리는 시간이에요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
+        fold6 = UI.Fold()
+        f6b = UI.left_form()
+        UI.row(f6b, "색", crow, "비워 두면(무지개 원) 테마 색을 써요. 누르면 색을 고르는 창이 열려요.")
+        UI.row(f6b, "배경 투명도", self.chime_op, "배경 상자의 불투명도예요. 낮을수록 투명하고 글자는 그대로 또렷해요.")
+        UI.row(f6b, "머무는 시간", self.chime_hold, "들어온 뒤 사라지기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 사라져요.")
+        UI.row(f6b, "사라지는 방식", self.chime_exit, "기본은 제자리에서 서서히 투명해지는 페이드 아웃이에요.")
+        UI.row(f6b, "사라지는 시간", self.chime_fade, "페이드 아웃에 걸리는 시간이에요.")
+        fold6.addLayout(f6b)
+        lay.addWidget(fold6)
         lay.addWidget(hline())
 
         lay.addWidget(UI.title("에어팟 팝업"))
@@ -382,13 +493,17 @@ class SettingsDialog(BackWhenInactive, QDialog):
         ap_prev.clicked.connect(self.ap_preview)
         UI.row(f7, "에어팟 팝업", self.sw_ap, "에어팟 케이스 뚜껑을 열거나 귀에서 빼면 배터리 팝업을 띄워요. 에어팟이 보내는 블루투스 신호를 읽는 방식이에요.")
         UI.row(f7, "나타나는 위치", self.ap_place, "색·크기·투명도·사라지는 방식은 위의 '정시 알림' 설정을 따라요.")
-        UI.row(f7, "움직이는 효과", self.sw_ap_anim, "사진이 올라오고 링이 차오르는 움직임이에요. 끄면 바로 완성된 모습으로 나와요.")
-        UI.row(f7, "회전", self.ap_spin, "사진이 세로 축으로 도는 효과예요. '움직이는 효과'를 켜 둬야 보여요.")
-        UI.row(f7, "머무는 시간", self.ap_hold, "팝업이 떠 있는 시간이에요. 누르면 바로 사라져요.")
-        UI.row(f7, "인식 거리", self.ap_rssi, "신호가 이 정도 이상 셀 때만 반응해요. 다른 사람의 에어팟이 잡히면 '가까이'를 더 좁혀 보세요.")
         f7.addRow("", self.ap_status)
         f7.addRow("", ap_prev)
         lay.addLayout(f7)
+        fold7 = UI.Fold()
+        f7b = UI.left_form()
+        UI.row(f7b, "움직이는 효과", self.sw_ap_anim, "사진이 올라오고 링이 차오르는 움직임이에요. 끄면 바로 완성된 모습으로 나와요.")
+        UI.row(f7b, "회전", self.ap_spin, "사진이 세로 축으로 도는 효과예요. '움직이는 효과'를 켜 둬야 보여요.")
+        UI.row(f7b, "머무는 시간", self.ap_hold, "팝업이 떠 있는 시간이에요. 누르면 바로 사라져요.")
+        UI.row(f7b, "인식 거리", self.ap_rssi, "신호가 이 정도 이상 셀 때만 반응해요. 다른 사람의 에어팟이 잡히면 '가까이'를 더 좁혀 보세요.")
+        fold7.addLayout(f7b)
+        lay.addWidget(fold7)
         self.ap_refresh_status()
         lay.addWidget(hline())
 
@@ -495,25 +610,63 @@ class SettingsDialog(BackWhenInactive, QDialog):
             d["hide_mode"] = "always"
         w = QWidget()
         lay = QVBoxLayout(w)
-        note = QLabel("독 = 앱 막대예요. 값을 바꾸면 바로 반영돼요. 독 판의 빈 곳(또는 Ctrl+아무 곳)을 끌면 원하는 자리로 옮길 수 있고, 상태 막대는 끌어서 옮겨요.")
-        note.setProperty("hint", True)
-        note.setWordWrap(True)
-        lay.addWidget(note)
 
-        lay.addWidget(UI.title("독 켜기·크기"))
+        # ── 독 ──
+        lay.addWidget(UI.title("독"))
+        lay.addWidget(UI.hint("화면 가장자리의 앱 막대예요. 값을 바꾸면 바로 반영돼요."))
         f = UI.left_form()
         self.dk_on = UI.Switch()
         self.dk_on.setChecked(bool(d["on"]))
         f.addRow("독 사용", self.dk_on)
         self.dk_size = self._spin(50, 200, d["size_pct"], 5, " %")
-        UI.row(f, "크기", self.dk_size, "위젯 배율 기준 %예요. 아이콘이 많아 화면 폭을 넘으면 자동으로 줄어요.")
+        UI.row(f, "크기", self.dk_size, "아이콘이 많아 화면 폭을 넘으면 자동으로 줄어요.")
+        self.dk_clock = self._spin(60, 250, d["clock_pct"], 5, " %")
+        UI.row(f, "시계 글자 크기", self.dk_clock, "기본 130%예요.")
+        self.dk_shadow = self._spin(0, 100, d["icon_shadow"], 5, " %")
+        UI.row(f, "아이콘 그림자 세기", self.dk_shadow, "0이면 그림자가 없어요.")
+        self.dk_hidetb = UI.Switch()
+        self.dk_hidetb.setChecked(bool(d["hide_taskbar"]))
+        UI.row(f, "윈도우 작업 표시줄 숨기기", self.dk_hidetb, "독이 켜진 동안만 숨기고, 끌 때 원래대로 돌려요.")
+        lay.addLayout(f)
+        fold = UI.Fold()
+        f = UI.left_form()
         self.dk_max = self._spin(30, 100, d["max_pct"], 5, " %")
         UI.row(f, "화면 가로에서 차지할 최대 폭", self.dk_max)
         self.dk_stack = self._spin(1, 4, d["stack_max"])
-        UI.row(f, "같은 프로그램 창 겹쳐 보일 개수", self.dk_stack)
+        UI.row(f, "같은 프로그램 창을 겹쳐 보일 개수", self.dk_stack)
+        fold.addLayout(f)
+        lay.addWidget(fold)
+
+        # ── 위치 ──
+        lay.addWidget(UI.title("독 위치"))
+        lay.addWidget(UI.hint("독 판의 빈 곳(또는 Ctrl+아무 곳)을 끌어서 옮길 수도 있어요. 놓은 자리가 아래 값으로 저장돼요."))
+        f = UI.left_form()
+        self.dk_va = QComboBox()
+        for v, t in (("bottom", "화면 아래"), ("top", "화면 위"), ("center", "화면 세로 가운데")):
+            self.dk_va.addItem(t, v)
+        self.dk_va.setCurrentIndex(max(0, self.dk_va.findData(d["v_anchor"])))
+        UI.row(f, "세로 위치", self.dk_va, "위쪽에 두면 아이콘은 아래로 커지고, 서랍·미리보기·메모·계산기도 아래로 열려요.")
+        self.dk_gap = self._spin(-600, 6000, d["bottom_gap"], 5, " px")
+        UI.row(f, "그 가장자리에서 떨어진 거리", self.dk_gap, "제한 없이 띄울 수 있어요. 가운데 기준에서는 아래로 +, 위로 -예요.")
+        self.dk_ha = QComboBox()
+        for v, t in (("center", "가운데"), ("left", "왼쪽 끝"), ("right", "오른쪽 끝")):
+            self.dk_ha.addItem(t, v)
+        self.dk_ha.setCurrentIndex(max(0, self.dk_ha.findData(d["h_anchor"])))
+        UI.row(f, "가로 위치", self.dk_ha)
+        self.dk_offx = self._spin(-6000, 6000, d["offset_x"], 10, " px")
+        UI.row(f, "가로로 옮기기", self.dk_offx, "가운데 기준: 음수=왼쪽, 양수=오른쪽. 왼쪽·오른쪽 기준: 그 끝에서 안쪽으로 떨어진 거리예요.")
+        self.dk_dir = QComboBox()
+        for v, t in (("auto", "자동 (독이 위쪽이면 아래로, 아래쪽이면 위로)"), ("up", "항상 위로"), ("down", "항상 아래로")):
+            self.dk_dir.addItem(t, v)
+        self.dk_dir.setCurrentIndex(max(0, self.dk_dir.findData(d["drawer_dir"])))
+        UI.row(f, "서랍·메모·계산기가 열리는 방향", self.dk_dir)
+        self.dk_drag = UI.Switch()
+        self.dk_drag.setChecked(bool(d["drag_move"]))
+        UI.row(f, "끌어서 옮기기 허용", self.dk_drag)
         lay.addLayout(f)
 
-        lay.addWidget(UI.title("나타나고 사라지기"))
+        # ── 숨김 ──
+        lay.addWidget(UI.title("독이 내려가는 때"))
         f = UI.left_form()
         self.dk_mode = QComboBox()
         self.dk_mode.addItem("앞 창이 화면을 꽉 채우면 내려가요", "fullscreen")
@@ -523,133 +676,113 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f.addRow("숨김 방식", self.dk_mode)
         self.dk_tiled = UI.Switch()
         self.dk_tiled.setChecked(bool(d["hide_tiled"]))
-        UI.row(f, "창을 나란히 붙여 화면을 채워도 내려가기", self.dk_tiled, "창 두 개를 좌우로 붙여 화면이 가득 차면 '꽉 채움'으로 봐요. 덮인 비율이 widget.log 에 남아요.")
+        UI.row(f, "창을 나란히 붙여 채워도 내려가기", self.dk_tiled, "창 두 개를 좌우로 붙여 화면이 가득 차면 '꽉 채움'으로 봐요.")
         self.dk_hide = QDoubleSpinBox()
         self.dk_hide.setRange(0.5, 30.0)
         self.dk_hide.setSingleStep(0.5)
         self.dk_hide.setSuffix(" 초")
         self.dk_hide.setValue(float(d["hide_sec"]))
         UI.row(f, "마우스가 떠난 뒤 내려가기까지", self.dk_hide)
+        lay.addLayout(f)
+        fold = UI.Fold()
+        f = UI.left_form()
+        self.dk_uncover = self._spin(0, 5000, d["uncover_ms"], 100, " ms")
+        UI.row(f, "꽉 채운 창에서 다른 창으로 넘어갈 때 기다리는 시간", self.dk_uncover, "창을 바꾸는 사이에 독이 잠깐 올라오지 않도록 이만큼 기다린 뒤에 판단해요. 0이면 바로 판단해요.")
         self.dk_wake_ms = self._spin(0, 1500, d["wake_ms"], 10, " ms")
-        UI.row(f, "아래 가장자리에 머물러야 올라오는 시간", self.dk_wake_ms, "0이면 닿자마자 올라와요.")
+        UI.row(f, "가장자리에 머물러야 올라오는 시간", self.dk_wake_ms, "0이면 닿자마자 올라와요.")
         self.dk_wake_w = self._spin(100, 3000, d["wake_w"], 50, " px")
-        UI.row(f, "올라오게 하는 영역 가로", self.dk_wake_w, "화면 아래 가운데를 기준으로 한 폭이에요.")
+        UI.row(f, "올라오게 하는 영역 가로", self.dk_wake_w)
         self.dk_wake_h = self._spin(2, 80, d["wake_h"], 1, " px")
         UI.row(f, "올라오게 하는 영역 세로", self.dk_wake_h)
         self.dk_show_ms = self._spin(0, 1500, d["show_ms"], 20, " ms")
         f.addRow("올라오는 시간", self.dk_show_ms)
         self.dk_hide_ms = self._spin(0, 1500, d["hide_ms"], 20, " ms")
         f.addRow("내려가는 시간", self.dk_hide_ms)
-        lay.addLayout(f)
+        fold.addLayout(f)
+        lay.addWidget(fold)
 
-        lay.addWidget(UI.title("위치"))
-        f = UI.left_form()
-        self.dk_va = QComboBox()
-        for v, t in (("bottom", "화면 아래"), ("top", "화면 위"), ("center", "화면 세로 가운데")):
-            self.dk_va.addItem(t, v)
-        self.dk_va.setCurrentIndex(max(0, self.dk_va.findData(d["v_anchor"])))
-        UI.row(f, "세로 기준", self.dk_va, "위쪽에 두면 아이콘은 아래로 커지고, 서랍·미리보기도 아래로 열려요.")
-        self.dk_gap = self._spin(-600, 6000, d["bottom_gap"], 5, " px")
-        UI.row(f, "기준에서 떨어진 거리", self.dk_gap, "제한 없이 띄울 수 있어요. 세로 가운데 기준에서는 아래로 +, 위로 -예요.")
-        self.dk_ha = QComboBox()
-        for v, t in (("center", "가운데"), ("left", "왼쪽 끝"), ("right", "오른쪽 끝")):
-            self.dk_ha.addItem(t, v)
-        self.dk_ha.setCurrentIndex(max(0, self.dk_ha.findData(d["h_anchor"])))
-        UI.row(f, "가로 기준", self.dk_ha)
-        self.dk_offx = self._spin(-6000, 6000, d["offset_x"], 10, " px")
-        UI.row(f, "가로 옮기기", self.dk_offx, "가운데 기준: 음수=왼쪽, 양수=오른쪽. 왼쪽·오른쪽 기준: 그 끝에서 안쪽으로 떨어진 거리예요.")
-        self.dk_dir = QComboBox()
-        for v, t in (("auto", "자동 (독이 위쪽이면 아래로, 아래쪽이면 위로)"), ("up", "항상 위로"), ("down", "항상 아래로")):
-            self.dk_dir.addItem(t, v)
-        self.dk_dir.setCurrentIndex(max(0, self.dk_dir.findData(d["drawer_dir"])))
-        UI.row(f, "서랍·미리보기가 열리는 방향", self.dk_dir)
-        self.dk_drag = UI.Switch()
-        self.dk_drag.setChecked(bool(d["drag_move"]))
-        UI.row(f, "독을 끌어서 옮기기", self.dk_drag, "판의 빈 곳이나 Ctrl 을 누른 채 아무 곳을 끌어요. 놓은 자리가 위 값으로 저장돼요.")
-        lay.addLayout(f)
-
-        lay.addWidget(UI.title("모양"))
-        f = UI.left_form()
-        self.dk_clock = self._spin(60, 250, d["clock_pct"], 5, " %")
-        UI.row(f, "시계 글자 크기", self.dk_clock, "시간 글자의 크기예요. 기본 130%.")
-        self.dk_shadow = self._spin(0, 100, d["icon_shadow"], 5, " %")
-        UI.row(f, "아이콘 그림자", self.dk_shadow, "0이면 그림자가 없어요.")
-        lay.addLayout(f)
-
-        lay.addWidget(UI.title("키·작업 표시줄"))
-        f = UI.left_form()
-        self.dk_hidetb = UI.Switch()
-        self.dk_hidetb.setChecked(bool(d["hide_taskbar"]))
-        UI.row(f, "독이 켜진 동안 윈도우 작업 표시줄 숨기기", self.dk_hidetb, "끝낼 때 원래대로 돌려요.")
-        self.dk_winkey = UI.Switch()
-        self.dk_winkey.setChecked(bool(d["win_search"]))
-        UI.row(f, "윈도우 키를 길게 누르면 독 검색창", self.dk_winkey, "짧게 눌러도 시작 메뉴는 열리지 않고, Win+E 같은 조합은 그대로예요.")
-        self.dk_widgetkey = UI.Switch()
-        self.dk_widgetkey.setChecked(bool(d["widget_key"]))
-        UI.row(f, "` 키를 길게 누르면 위젯 열기·닫기", self.dk_widgetkey)
-        self.dk_winhold = self._spin(150, 3000, d["win_hold_ms"], 50, " ms")
-        UI.row(f, "윈도우 키 길게 누르는 시간", self.dk_winhold)
-        self.dk_bthold = self._spin(150, 3000, d["bt_hold_ms"], 50, " ms")
-        UI.row(f, "` 키 길게 누르는 시간", self.dk_bthold)
-        self.dk_spos = QComboBox()
-        for v, t in (("dock", "독 옆"), ("center", "화면 위쪽 가운데 (30% 높이)"), ("top", "화면 맨 위쪽")):
-            self.dk_spos.addItem(t, v)
-        self.dk_spos.setCurrentIndex(max(0, self.dk_spos.findData(d["search_pos"])))
-        UI.row(f, "검색창 위치", self.dk_spos)
-        self.dk_sdx = self._spin(-6000, 6000, d["search_dx"], 10, " px")
-        UI.row(f, "검색창 가로 옮기기", self.dk_sdx, "음수는 왼쪽, 양수는 오른쪽이에요.")
-        self.dk_sdy = self._spin(-6000, 6000, d["search_dy"], 10, " px")
-        UI.row(f, "검색창 세로 옮기기", self.dk_sdy, "음수는 위쪽, 양수는 아래쪽이에요.")
-        lay.addLayout(f)
-
-        lay.addWidget(UI.title("손잡이·서랍·미리보기"))
+        # ── 서랍·미리보기 ──
+        lay.addWidget(UI.title("서랍·미리보기"))
         f = UI.left_form()
         self.dk_handle = QComboBox()
         self.dk_handle.addItem("늘 보여요 (아이콘이 겹치면 흐려져요)", "show")
         self.dk_handle.addItem("마우스를 올릴 때만 보여요", "hover")
         self.dk_handle.addItem("숨겨요 (서랍을 쓰지 않아요)", "off")
         self.dk_handle.setCurrentIndex(max(0, self.dk_handle.findData(d["drawer_handle"])))
-        f.addRow("더보기 손잡이", self.dk_handle)
+        UI.row(f, "더보기 손잡이", self.dk_handle, "서랍에 넣을 프로그램은 왼쪽의 '독 프로그램' 페이지에서 골라요.")
         self.dk_prev = self._spin(0, 2000, d["preview_ms"], 10, " ms")
         UI.row(f, "미리보기가 뜨기까지", self.dk_prev, "아이콘 위에 마우스를 올리고 기다리는 시간이에요.")
         self.dk_prevmin = UI.Switch()
         self.dk_prevmin.setChecked(bool(d["preview_minimized"]))
-        UI.row(f, "최소화된 창도 미리보기", self.dk_prevmin, "최소화되기 전에 마지막으로 읽어 둔 모습을 보여줘요. 읽어 둔 적이 없으면 '최소화됨'만 보여요.")
+        UI.row(f, "최소화된 창도 미리보기", self.dk_prevmin)
         self.dk_dl = self._spin(1, 12, d["downloads"])
         f.addRow("다운로드 최근 파일 개수", self.dk_dl)
         lay.addLayout(f)
 
-        lay.addWidget(UI.title("상태 막대 (날씨·배터리·소리·트레이)"))
+        # ── 키·검색 ──
+        lay.addWidget(UI.title("키·검색창"))
+        f = UI.left_form()
+        self.dk_winkey = UI.Switch()
+        self.dk_winkey.setChecked(bool(d["win_search"]))
+        UI.row(f, "윈도우 키를 길게 누르면 검색창", self.dk_winkey, "짧게 눌러도 시작 메뉴는 열리지 않고, Win+E 같은 조합은 그대로예요.")
+        self.dk_widgetkey = UI.Switch()
+        self.dk_widgetkey.setChecked(bool(d["widget_key"]))
+        UI.row(f, "` 키를 길게 누르면 위젯 열기·닫기", self.dk_widgetkey)
+        self.dk_spos = QComboBox()
+        for v, t in (("dock", "독 옆"), ("center", "화면 위쪽 가운데"), ("top", "화면 맨 위쪽")):
+            self.dk_spos.addItem(t, v)
+        self.dk_spos.setCurrentIndex(max(0, self.dk_spos.findData(d["search_pos"])))
+        UI.row(f, "검색창 위치", self.dk_spos)
+        lay.addLayout(f)
+        fold = UI.Fold()
+        f = UI.left_form()
+        self.dk_winhold = self._spin(150, 3000, d["win_hold_ms"], 50, " ms")
+        UI.row(f, "윈도우 키 길게 누르는 시간", self.dk_winhold)
+        self.dk_bthold = self._spin(150, 3000, d["bt_hold_ms"], 50, " ms")
+        UI.row(f, "` 키 길게 누르는 시간", self.dk_bthold)
+        self.dk_sdx = self._spin(-6000, 6000, d["search_dx"], 10, " px")
+        UI.row(f, "검색창 가로 미세 조정", self.dk_sdx, "음수는 왼쪽, 양수는 오른쪽이에요.")
+        self.dk_sdy = self._spin(-6000, 6000, d["search_dy"], 10, " px")
+        UI.row(f, "검색창 세로 미세 조정", self.dk_sdy, "음수는 위쪽, 양수는 아래쪽이에요.")
+        fold.addLayout(f)
+        lay.addWidget(fold)
+
+        # ── 상태 막대 ──
+        lay.addWidget(UI.title("상태 막대"))
+        lay.addWidget(UI.hint("날씨·배터리·소리·트레이 칸이에요. 소리 칸은 오른쪽 클릭 = 볼륨, 왼쪽 클릭 = 음악 조절이고, 막대를 끌어서 옮길 수 있어요."))
         f = UI.left_form()
         self.dk_status = UI.Switch()
         self.dk_status.setChecked(bool(d["status_bar"]))
         f.addRow("상태 막대 보이기", self.dk_status)
-        self.dk_st_gap = self._spin(0, 40, d["status_gap"], 1, " px")
-        UI.row(f, "칸 사이 간격", self.dk_st_gap)
-        self.dk_st_pad = self._spin(0, 30, d["status_pad"], 1, " px")
-        UI.row(f, "막대 안쪽 여백", self.dk_st_pad)
+        self.dk_st_always = UI.Switch()
+        self.dk_st_always.setChecked(bool(d["status_always"]))
+        UI.row(f, "독이 내려가도 계속 보이기", self.dk_st_always)
+        self.dk_st_tray = UI.Switch()
+        self.dk_st_tray.setChecked(bool(d["status_tray"]))
+        UI.row(f, "트레이(^) 단추", self.dk_st_tray, "누르면 윈도우의 '숨겨진 아이콘' 창을 열어요.")
         self.dk_st_h = QComboBox()
         for v, t in (("right", "오른쪽 모서리"), ("left", "왼쪽 모서리")):
             self.dk_st_h.addItem(t, v)
         self.dk_st_h.setCurrentIndex(max(0, self.dk_st_h.findData(d["status_h"])))
-        UI.row(f, "가로 기준", self.dk_st_h)
-        self.dk_st_right = self._spin(-1, 6000, d["status_right"], 5, " px", "자동")
-        UI.row(f, "기준 모서리에서 가로로 떨어진 거리", self.dk_st_right, "자동 = (오른쪽 기준) 위젯의 오른쪽 끝에 맞춰요.")
+        UI.row(f, "가로 위치", self.dk_st_h)
         self.dk_st_v = QComboBox()
         for v, t in (("bottom", "화면 아래"), ("top", "화면 위")):
             self.dk_st_v.addItem(t, v)
         self.dk_st_v.setCurrentIndex(max(0, self.dk_st_v.findData(d["status_v"])))
-        UI.row(f, "세로 기준", self.dk_st_v)
-        self.dk_st_bottom = self._spin(-1, 6000, d["status_bottom"], 5, " px", "자동")
-        UI.row(f, "기준에서 세로로 떨어진 거리", self.dk_st_bottom, "자동 = 독이 아래쪽일 때 독 판의 세로 가운데에 맞춰요. 숫자를 넣으면 독과 따로 움직여요.")
-        self.dk_st_always = UI.Switch()
-        self.dk_st_always.setChecked(bool(d["status_always"]))
-        UI.row(f, "독이 내려가도 상태 막대는 계속 보이기", self.dk_st_always)
-        self.dk_st_tray = UI.Switch()
-        self.dk_st_tray.setChecked(bool(d["status_tray"]))
-        UI.row(f, "트레이(^) 단추", self.dk_st_tray, "누르면 윈도우의 '숨겨진 아이콘' 창을 열어요 (Win+B → Enter). 안 열리면 끄세요.")
+        UI.row(f, "세로 위치", self.dk_st_v)
         lay.addLayout(f)
-        lay.addWidget(UI.hint("소리 칸: 오른쪽 클릭 = 볼륨 창, 왼쪽 클릭 = 음악 조절 창, 휠 = 5%씩. 상태 막대는 드래그로 옮겨요. 정시 알림(위에서 내려오는 시계)은 시계 칸을 오른쪽 클릭해 끄고 켤 수 있어요."))
+        fold = UI.Fold()
+        f = UI.left_form()
+        self.dk_st_right = self._spin(-1, 6000, d["status_right"], 5, " px", "자동")
+        UI.row(f, "모서리에서 가로로 떨어진 거리", self.dk_st_right, "자동 = 오른쪽 기준일 때 위젯의 오른쪽 끝에 맞춰요.")
+        self.dk_st_bottom = self._spin(-1, 6000, d["status_bottom"], 5, " px", "자동")
+        UI.row(f, "모서리에서 세로로 떨어진 거리", self.dk_st_bottom, "자동 = 독이 아래쪽일 때 독 판의 세로 가운데에 맞춰요. 숫자를 넣으면 독과 따로 움직여요.")
+        self.dk_st_gap = self._spin(0, 40, d["status_gap"], 1, " px")
+        UI.row(f, "칸 사이 간격", self.dk_st_gap)
+        self.dk_st_pad = self._spin(0, 30, d["status_pad"], 1, " px")
+        UI.row(f, "막대 안쪽 여백", self.dk_st_pad)
+        fold.addLayout(f)
+        lay.addWidget(fold)
         lay.addStretch(1)
         return w
 
@@ -662,7 +795,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
                 "bottom_gap": self.dk_gap.value(), "offset_x": self.dk_offx.value(), "v_anchor": self.dk_va.currentData(), "h_anchor": self.dk_ha.currentData(),
                 "drawer_dir": self.dk_dir.currentData(), "drag_move": self.dk_drag.isChecked(), "clock_pct": self.dk_clock.value(), "icon_shadow": self.dk_shadow.value(),
                 "win_hold_ms": self.dk_winhold.value(), "bt_hold_ms": self.dk_bthold.value(), "search_pos": self.dk_spos.currentData(),
-                "search_dx": self.dk_sdx.value(), "search_dy": self.dk_sdy.value(), "hide_tiled": self.dk_tiled.isChecked(),
+                "search_dx": self.dk_sdx.value(), "search_dy": self.dk_sdy.value(), "hide_tiled": self.dk_tiled.isChecked(), "uncover_ms": self.dk_uncover.value(),
                 "status_h": self.dk_st_h.currentData(), "status_v": self.dk_st_v.currentData(), "status_always": self.dk_st_always.isChecked(),
                 "status_tray": self.dk_st_tray.isChecked(),
                 "hide_taskbar": self.dk_hidetb.isChecked(), "win_search": self.dk_winkey.isChecked(), "widget_key": self.dk_widgetkey.isChecked(),
@@ -753,7 +886,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(fg, "크기 바뀔 때 늘어나는 시간(ms)", self.ranim, "위치 설정에서 박스 크기를 바꿀 때 늘어나는 애니메이션 시간이에요. 0 이면 바로 바뀌어요.")
         lay.addLayout(fg)
         lay.addWidget(hline())
-        lay.addWidget(UI.title("나타나고 사라지기"))
+        lay.addWidget(UI.title("위젯이 나타나고 사라지기"))
         f2 = UI.left_form()
         self.trig = QSpinBox()
         self.trig.setRange(2, 200)
@@ -949,11 +1082,12 @@ class SettingsDialog(BackWhenInactive, QDialog):
             except Exception as exc:                              # noqa: BLE001
                 QMessageBox.warning(self, "자동 실행", f"자동 실행 설정에 실패했어요: {exc}")
         changed = self.ctl.apply_config(cfg)
+        dock_changed = self.dockapps_tab.apply()
         if cals_changed:
             self.ctl.calendars_changed()
-        if changed or cals_changed:
+        if changed or cals_changed or dock_changed:
             self.backup_tab.fill()
-        self.note.setText("적용했어요." if (changed or cals_changed) else "바뀐 내용이 없어요.")
+        self.note.setText("적용했어요." if (changed or cals_changed or dock_changed) else "바뀐 내용이 없어요.")
         return True
 
     def reject(self):

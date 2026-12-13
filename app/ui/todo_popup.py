@@ -37,10 +37,17 @@ class _Editor(QPlainTextEdit):
         super().keyPressEvent(e)                       # 엔터는 줄바꿈 그대로
 
 
+def default_time(now=None):
+    """새 할 일의 알림 시간 기본값: 지금 시각 다음의 5분 단위 (예: 21:53 → 21:55). 필요 없으면 시간 칸의 X 로 지워요."""
+    t = (now or datetime.now()).replace(second=0, microsecond=0)
+    t = t + timedelta(minutes=5 - t.minute % 5)
+    return t.strftime("%H:%M")
+
+
 class TodoPopup(QWidget):
     def __init__(self, ctl, anchor_rect, items, on_change, add=False, on_closed=None, title="할 일", timed=True, bullet="circle",
                  place="center"):
-        """title/timed/bullet: 메모 창으로 쓸 때 (제목, 알림 시간 없음, 점 모양). place="above": 기준 자리 위쪽에 떠요 (독의 타일용)."""
+        """title/timed/bullet: 메모 창으로 쓸 때 (제목, 알림 시간 없음, 점 모양). place="above"/"below": 기준 자리 위쪽/아래쪽에 떠요 (독의 타일용)."""
         super().__init__()
         self.ctl, self.items, self.on_change, self.on_closed = ctl, items, on_change, on_closed
         self.title, self.timed, self.bullet = title, timed, bullet
@@ -58,6 +65,8 @@ class TodoPopup(QWidget):
         by = min(max(ar.center().y() - bh // 2, scr.top() + 8), scr.bottom() - 8 - bh)
         if place == "above":
             by = max(scr.top() + 8, min(ar.top() - round(14 * k) - bh, scr.bottom() - 8 - bh))
+        elif place == "below":                                  # 독이 화면 위쪽에 있을 때: 독을 가리지 않게 아래로 열려요
+            by = max(scr.top() + 8, min(ar.bottom() + round(14 * k), scr.bottom() - 8 - bh))
         self.end = QRect(bx, by, bw, bh)                       # 열린 모습 (화면 좌표)
         self.start = ar                                        # 처음 모습 = 카드 자리
         self.setGeometry(self.end.adjusted(-self.sh, -self.sh, self.sh, self.sh))
@@ -123,7 +132,7 @@ class TodoPopup(QWidget):
         self.commit()
         self.edit = idx
         text = "" if idx is None else self.items[idx]["text"]
-        self.edit_time = None if idx is None else self.items[idx].get("time")
+        self.edit_time = (default_time() if self.timed else None) if idx is None else self.items[idx].get("time")
         self.ed = _Editor(self, self.close_now)
         self.ed.setPlainText(text)
         self.ed.setFont(font(PX * self.k))

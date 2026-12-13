@@ -125,6 +125,13 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QSlider::groove:horizontal {{ height: 6px; background: {fld_b}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {grad}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: white; width: 16px; height: 16px; margin: -5px 0; border-radius: 8px; border: 1px solid rgba(0,0,0,0.2); }}
+QFrame#pane {{ border: 1px solid {fld_b}; border-radius: 18px; background: {pane}; }}
+QListWidget#nav {{ background: transparent; border: none; padding: 2px; outline: 0; }}
+QListWidget#nav::item {{ padding: 5px 12px; margin: 1px 0; border-radius: 10px; color: {text}; }}
+QListWidget#nav::item:hover:!selected {{ background: {hov}; }}
+QListWidget#nav::item:selected {{ background: {grad}; color: white; font-weight: bold; }}
+QPushButton[fold="true"] {{ background: transparent; border: none; color: {sub}; padding: 4px 2px; text-align: left; }}
+QPushButton[fold="true"]:hover {{ color: {text}; background: transparent; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QStackedWidget {{ background: transparent; }}
@@ -366,3 +373,39 @@ def left_form():
     f.setVerticalSpacing(10)
     f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
     return f
+
+
+class Fold(QWidget):
+    """'세부 설정' 접이식 칸. 처음에는 접혀 있어요. 자주 안 쓰는 값을 이 안에 넣어요."""
+
+    def __init__(self, text="세부 설정", parent=None):
+        super().__init__(parent)
+        self._text = text
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(6)
+        self.head = QPushButton()
+        self.head.setProperty("fold", True)
+        self.head.setFlat(True)
+        self.head.setCursor(Qt.PointingHandCursor)
+        self.head.clicked.connect(self.toggle)
+        self.body = QWidget()
+        self.body_l = QVBoxLayout(self.body)
+        self.body_l.setContentsMargins(0, 0, 0, 0)
+        self.body.setVisible(False)
+        v.addWidget(self.head, 0, Qt.AlignLeft)
+        v.addWidget(self.body)
+        self._sync()
+
+    def addLayout(self, lay):
+        self.body_l.addLayout(lay)
+
+    def addWidget(self, w):
+        self.body_l.addWidget(w)
+
+    def toggle(self):
+        self.body.setVisible(not self.body.isVisible())
+        self._sync()
+
+    def _sync(self):
+        self.head.setText(("\u25be  " if self.body.isVisible() else "\u25b8  ") + self._text)
