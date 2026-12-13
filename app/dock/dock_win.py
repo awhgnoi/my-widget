@@ -17,10 +17,16 @@ IGNORE_EXES = {"applicationframehost.exe", "textinputhost.exe", "searchhost.exe"
 GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, GW_OWNER = -20, 0x80, 0x40000, 4
 SW_RESTORE, SW_SHOWMINNOACTIVE = 9, 7
 SW_HIDE, SW_SHOWNA = 0, 8
+SPI_SETWORKAREA, SPIF_SENDCHANGE, MONITOR_NEAREST = 0x002F, 0x0002, 2
 TASKBAR_CLASSES = ("shell_traywnd", "shell_secondarytraywnd")      # 주 모니터·다른 모니터의 작업 표시줄 창 종류
 WM_CLOSE = 0x0010
 PW_RENDERFULLCONTENT = 2
 DWMWA_CLOAKED = 14
+WH_KEYBOARD_LL, HC_ACTION = 13, 0
+VK_BACKTICK = 0xC0                                         # ` (~) 키
+VK_LWIN, VK_RWIN, VK_MASK = 0x5B, 0x5C, 0xE8              # VK_MASK: 어느 키에도 배정되지 않은 값. 윈도우 키 사이에 끼워 넣으면 시작 메뉴가 안 열려요
+KEYEVENTF_KEYUP = 0x0002
+KEY_TAG = 0x5EA2C4                                         # 이 프로그램이 직접 넣은 키 신호의 표시 (다시 읽지 않으려고)
 PARTIAL_EXT = (".crdownload", ".part", ".tmp", ".download", ".opdownload", ".partial")
 
 _api_cache = []
@@ -75,10 +81,21 @@ class _Api:
         u.PostMessageW.argtypes, u.PostMessageW.restype = [V, UI, c.c_size_t, c.c_ssize_t], B
         u.MonitorFromWindow.argtypes, u.MonitorFromWindow.restype = [V, wt.DWORD], V
         u.GetMonitorInfoW.argtypes, u.GetMonitorInfoW.restype = [V, c.POINTER(MONITORINFO)], B
+        u.SystemParametersInfoW.argtypes, u.SystemParametersInfoW.restype = [UI, UI, c.POINTER(RECT), UI], B
         u.PrintWindow.argtypes, u.PrintWindow.restype = [V, V, UI], B
         u.GetDC.argtypes, u.GetDC.restype = [V], V
         u.ReleaseDC.argtypes, u.ReleaseDC.restype = [V, V], I
         u.keybd_event.argtypes, u.keybd_event.restype = [wt.BYTE, wt.BYTE, wt.DWORD, c.c_size_t], None
+        self.HOOKPROC = c.WINFUNCTYPE(c.c_ssize_t, I, c.c_size_t, c.c_ssize_t)
+
+        class KBDLLHOOKSTRUCT(c.Structure):
+            _fields_ = [("vkCode", wt.DWORD), ("scanCode", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", c.c_size_t)]
+
+        self.KBDLLHOOKSTRUCT = KBDLLHOOKSTRUCT
+        u.SetWindowsHookExW.argtypes, u.SetWindowsHookExW.restype = [I, self.HOOKPROC, V, wt.DWORD], V
+        u.UnhookWindowsHookEx.argtypes, u.UnhookWindowsHookEx.restype = [V], B
+        u.CallNextHookEx.argtypes, u.CallNextHookEx.restype = [V, I, c.c_size_t, c.c_ssize_t], c.c_ssize_t
+        k.GetModuleHandleW.argtypes, k.GetModuleHandleW.restype = [wt.LPCWSTR], V
         k.OpenProcess.argtypes, k.OpenProcess.restype = [wt.DWORD, B, wt.DWORD], V
         k.QueryFullProcessImageNameW.argtypes, k.QueryFullProcessImageNameW.restype = [V, wt.DWORD, wt.LPWSTR, c.POINTER(wt.DWORD)], B
         k.CloseHandle.argtypes, k.CloseHandle.restype = [V], B
@@ -303,6 +320,7 @@ def close_window(hwnd):
 
 # ───────────── 작업 표시줄 숨기기·되돌리기 ─────────────
 _tb_atexit = []
+_wa_saved = {}                                  # 모니터 → 원래 작업 영역 (left, top, right, bottom)
 
 
 def taskbar_windows():
@@ -327,8 +345,72 @@ def taskbar_windows():
         return []
 
 
+def _monitor_of(a, hwnd):
+    """그 창이 있는 모니터의 (모니터 핸들, 전체 사각형, 작업 영역 사각형). 못 읽으면 None."""
+    mon = a.user32.MonitorFromWindow(hwnd, MONITOR_NEAREST)
+    if not mon:
+        return None
+    mi = a.MONITORINFO()
+    mi.cbSize = a.ct.sizeof(mi)
+    if not a.user32.GetMonitorInfoW(mon, a.ct.byref(mi)):
+        return None
+    m, w = mi.rcMonitor, mi.rcWork
+    return mon, (m.left, m.top, m.right, m.bottom), (w.left, w.top, w.right, w.bottom)
+
+
+def _set_work_area(a, rect):
+    r = a.RECT()
+    r.left, r.top, r.right, r.bottom = rect
+    return bool(a.user32.SystemParametersInfoW(SPI_SETWORKAREA, 0, a.ct.byref(r), SPIF_SENDCHANGE))
+
+
+def expand_work_area():
+    """숨긴 작업 표시줄 자리까지 창이 쓰도록 각 모니터의 '작업 영역'(최대화한 창이 차지하는 범위)을 모니터 전체로 넓혀요.
+    원래 작업 영역은 기억해 두었다가 restore_work_area 에서 되돌려요. 이 설정은 파일에 저장되지 않아서,
+    위젯이 갑자기 꺼져도 윈도우를 다시 시작하거나 작업 표시줄이 다시 뜰 때 원래대로 돌아와요. 바꾼 모니터 수를 돌려줘요."""
+    if not IS_WIN:
+        return 0
+    try:
+        a = _api()
+        changed = 0
+        seen = set()
+        for h in taskbar_windows():
+            info = _monitor_of(a, h)
+            if info is None or info[0] in seen:
+                continue
+            seen.add(info[0])
+            mon, full, work = info
+            if work == full:
+                continue
+            _wa_saved.setdefault(mon, work)
+            if _set_work_area(a, full):
+                changed += 1
+        return changed
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 영역 넓히기", exc)
+        return 0
+
+
+def restore_work_area():
+    """expand_work_area 로 넓힌 작업 영역을 원래대로 돌려요. 되돌린 모니터 수를 돌려줘요."""
+    if not IS_WIN or not _wa_saved:
+        return 0
+    try:
+        a = _api()
+        changed = 0
+        for mon, rect in list(_wa_saved.items()):
+            if _set_work_area(a, rect):
+                changed += 1
+            _wa_saved.pop(mon, None)
+        return changed
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 영역 되돌리기", exc)
+        return 0
+
+
 def set_taskbar_visible(visible):
     """작업 표시줄을 보이게(True)/안 보이게(False) 해요. 바뀐 창의 개수를 돌려줘요.
+    숨길 때는 그 자리도 창이 쓸 수 있게 작업 영역을 넓히고, 보이게 할 때는 작업 영역을 원래대로 돌려요.
     보일 때는 'SW_SHOWNA'(앞으로 나서지 않고 보이기)를 써서 지금 쓰던 창의 입력을 뺏지 않아요.
     숨길 때는 프로그램이 갑자기 꺼져도 되돌리도록 종료 때 한 번 더 보이게 하는 장치를 달아요."""
     if not IS_WIN:
@@ -344,16 +426,20 @@ def set_taskbar_visible(visible):
             elif not visible and shown:
                 a.user32.ShowWindow(h, SW_HIDE)
                 changed += 1
-        if not visible and not _tb_atexit:
-            _tb_atexit.append(True)
-            atexit.register(set_taskbar_visible, True)
+        if visible:
+            restore_work_area()
+        else:
+            expand_work_area()                              # 탐색기가 작업 영역을 다시 줄여 놓았어도 2초 점검 때 다시 넓혀요
+            if not _tb_atexit:
+                _tb_atexit.append(True)
+                atexit.register(set_taskbar_visible, True)
         return changed
     except Exception as exc:                                # noqa: BLE001
         _report("작업 표시줄 숨기기", exc)
         return 0
 
 
-def capture(hwnd, max_w=360):
+def capture(hwnd, max_w=480):
     """창의 모습을 QImage 로 (최소화된 창·읽기 실패는 None). 백그라운드 스레드에서 불러도 돼요."""
     if not IS_WIN or not hwnd:
         return None
@@ -496,3 +582,121 @@ def target_of(entry):
 
 def forget_targets():
     _TARGETS.clear()
+
+
+# ───────────────────────── 윈도우 키 (시작 메뉴 대신 독 검색) ─────────────────────────
+class WinTap:
+    """윈도우 키를 '다른 키 없이 눌렀다 뗐을 때'만 골라내는 판단 부분 (윈도우 호출 없음, 그래서 시험할 수 있어요).
+    Win+E · Win+D · Win+L 처럼 다른 키와 함께 누른 경우는 건드리지 않아요. feed() 는 눌렀다 뗀 순간에 "tap" 을 돌려줘요."""
+
+    def __init__(self):
+        self.win, self.clean = False, False
+
+    def feed(self, vk, down):
+        if vk in (VK_LWIN, VK_RWIN):
+            if down:
+                if not self.win:
+                    self.win, self.clean = True, True
+                return None
+            if self.win:
+                self.win = False
+                if self.clean:
+                    self.clean = False
+                    return "tap"
+            return None
+        if down and self.win:
+            self.clean = False
+        return None
+
+
+class KeyWatch(WinTap):
+    """WinTap 에 ` 키 판단을 더한 것. feed2(vk, down, use_bt) → (동작, 막기). 동작: "win"(윈도우 키 단독) · "bt_down"(` 누름) · "bt_up"(` 뗌) · None.
+    ` 는 Shift·Ctrl·Alt·윈도우 키와 함께 누르면 건드리지 않아요 (Shift+` = ~ 는 그대로 입력돼요). 막기=True 면 그 키 입력은 다른 프로그램에 가지 않아요."""
+    MODS = (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, VK_LWIN, VK_RWIN)
+
+    def __init__(self):
+        super().__init__()
+        self.mods, self.bt_eat = set(), False
+
+    def feed2(self, vk, down, use_bt=True):
+        r = self.feed(vk, down)
+        held = set(self.mods)
+        if vk in self.MODS:
+            (self.mods.add if down else self.mods.discard)(vk)
+        if vk == VK_BACKTICK and use_bt:
+            if down:
+                if self.bt_eat:
+                    return None, True                      # 계속 누르고 있는 동안의 반복 입력은 한 번만 동작
+                if held:
+                    return None, False
+                self.bt_eat = True
+                return "bt_down", True
+            if self.bt_eat:
+                self.bt_eat = False
+                return "bt_up", True
+            return None, False
+        return ("win" if r == "tap" else None), False
+
+
+_hook = {}                                                  # 훅 핸들과 콜백 (파이썬이 지워 버리지 않게 붙잡아 둬요)
+
+
+_opts = {"win": True, "bt": True}
+
+
+def set_key_options(win=True, backtick=True):
+    """훅이 켜진 채로 두 기능(윈도우 키 → 검색창, ` 키 → 위젯 열기·닫기)을 따로 켜고 끄는 값."""
+    _opts["win"], _opts["bt"] = bool(win), bool(backtick)
+
+
+def install_key_hook(on_tap, on_backtick=None):                 # on_backtick(True)=눌림, on_backtick(False)=뗌
+    """윈도우 키 단독 입력을 가로채요: 시작 메뉴는 열리지 않게 하고 on_tap() 만 불러요. ` 키 단독 입력은 on_backtick() 을 부르고 그 키는 막아요. 성공하면 True.
+    키를 기록하지 않고, 윈도우 키·` 키 여부와 '다른 키가 눌렸는지'만 봐요. 콜백은 빨리 끝나야 해요 (오래 걸리면 윈도우가 훅을 건너뛰어요)."""
+    if not IS_WIN or _hook:
+        return bool(_hook)
+    try:
+        a = _api()
+        u, tap = a.user32, KeyWatch()
+
+        def proc(n, wparam, lparam):
+            try:
+                if n == HC_ACTION:
+                    k = a.ct.cast(lparam, a.ct.POINTER(a.KBDLLHOOKSTRUCT)).contents
+                    if k.dwExtraInfo != KEY_TAG:
+                        down = wparam in (0x100, 0x104)
+                        if down or wparam in (0x101, 0x105):
+                            act, eat = tap.feed2(int(k.vkCode), down, _opts["bt"] and on_backtick is not None)
+                            if act == "win" and _opts["win"]:
+                                u.keybd_event(VK_MASK, 0, 0, KEY_TAG)
+                                u.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, KEY_TAG)
+                                on_tap()
+                            elif act in ("bt_down", "bt_up"):
+                                on_backtick(act == "bt_down")
+                            if eat:
+                                return 1
+            except Exception as exc:                        # noqa: BLE001
+                _report("윈도우 키 훅", exc)
+            return u.CallNextHookEx(None, n, wparam, lparam)
+
+        cb = a.HOOKPROC(proc)
+        h = u.SetWindowsHookExW(WH_KEYBOARD_LL, cb, a.kernel32.GetModuleHandleW(None), 0)
+        if not h:
+            return False
+        _hook.update(h=h, cb=cb)
+        atexit.register(remove_key_hook)
+        return True
+    except Exception as exc:                                # noqa: BLE001
+        _report("윈도우 키 훅 설치", exc)
+        return False
+
+
+def remove_key_hook():
+    if not _hook:
+        return
+    h = _hook.pop("h", None)
+    _hook.clear()
+    try:
+        if h and IS_WIN:
+            _api().user32.UnhookWindowsHookEx(h)
+    except Exception as exc:                                # noqa: BLE001
+        _report("윈도우 키 훅 해제", exc)

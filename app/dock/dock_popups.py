@@ -4,8 +4,8 @@ import math
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QEasingCurve, Qt, QTimer
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QLineEdit, QWidget
 
 import dock_model as M
 from dock_view import palette
@@ -158,37 +158,68 @@ class TipLabel(GlassPopup):
 
 # ───────────────────────── 열린 창 미리보기 ─────────────────────────
 class PreviewPanel(GlassPopup):
-    CARD_H, PAD, GAP_, THUMB_H = 122.0, 8.0, 8.0, 86.0
+    """창마다 카드 하나. 카드의 폭은 그 창의 가로세로 비율에 맞춰요(가로로 긴 창은 넓게, 세로로 긴 창은 좁게).
+    사진이 아직 안 왔거나 최소화된 창은 기본 비율(16:10)로 놓고, 사진이 오면 그 창의 비율로 바꿔요."""
+    TITLE_H, THUMB_H, FOOT = 30.0, 96.0, 6.0
+    CARD_H = TITLE_H + THUMB_H + FOOT
+    PAD, GAP_, SIDE = 8.0, 8.0, 6.0
+    MIN_TW, MAX_TW, DEF_ASPECT = 104.0, 244.0, 1.6
 
     def __init__(self, ctl):
         super().__init__(ctl)
         self.wins, self.key, self.name, self.path = [], None, "", ""
         self.thumbs = {}                                    # hwnd → QPixmap
         self.hot = None                                     # (카드 번호, 닫기 단추 위인가)
-        self.tw = 168.0
+        self.anchor = None
+        self.tws = []                                       # 카드마다의 폭(단위)
+        self._sig = None
+
+    def aspect_of(self, w):
+        pm = self.thumbs.get(w["hwnd"])
+        if pm is not None and not pm.isNull() and pm.height() > 0:
+            return pm.width() / pm.height()
+        return self.DEF_ASPECT
+
+    def relayout(self):
+        """카드 폭을 창 비율로 다시 계산하고, 화면 가로를 넘으면 폭만 줄여요. 크기가 바뀌었으면 자리도 다시 잡아요."""
+        ue = self.ue
+        n = len(self.wins)
+        raw = [max(self.MIN_TW, min(self.MAX_TW, self.THUMB_H * self.aspect_of(w) + 2 * self.SIDE)) for w in self.wins]
+        scr = self.ctl.screen_rect()
+        room = (scr.width() - 20 - 16 * ue) / ue - self.GAP_ * (n + 1)
+        k = max(0.3, min(1.0, room / sum(raw))) if raw else 1.0
+        self.tws = [x * k for x in raw]
+        self.resize_content((sum(self.tws) + self.GAP_ * (n + 1)) * ue, (self.CARD_H + 2 * self.PAD - 8) * ue + 8 * ue)
+        if self.anchor is not None:
+            self.place_above(self.anchor, 14)
 
     def show_windows(self, key, name, path, wins, anchor):
         ue = self.ue
         self.key, self.name, self.path, self.wins = key, name, path, list(wins)
         self.radius = 16 * ue
         self.thumbs = {w["hwnd"]: self.thumbs[w["hwnd"]] for w in self.wins if w["hwnd"] in self.thumbs}
-        scr = self.ctl.screen_rect()
-        n = max(1, len(self.wins))
-        self.tw = max(96.0, min(168.0, math.floor((scr.width() - 20 - 16 * ue) / ue / n) - 8))
-        self.resize_content((n * (self.tw + self.GAP_) + self.GAP_) * ue, (self.CARD_H + 2 * self.PAD - 8) * ue + 8 * ue)
+        self.anchor = anchor
+        self.relayout()
+        self._sig = self._signature()
         self.hot = None
-        self.place_above(anchor, 14)
         self.appear(100)
         self.update()
 
+    def _signature(self):
+        return tuple(round(self.aspect_of(w), 2) for w in self.wins)
+
     def set_thumb(self, hwnd, pm):
         self.thumbs[hwnd] = pm
+        sig = self._signature()
+        if sig != self._sig and self.wins:                  # 창 비율이 달라졌을 때만 카드 크기를 다시 잡아요
+            self._sig = sig
+            self.relayout()
         self.update()
 
     def card_rect(self, i):
         ue = self.ue
-        x = self.sh + (self.GAP_ + i * (self.tw + self.GAP_)) * ue
-        return QRectF(x, self.sh + self.PAD * ue, self.tw * ue, self.CARD_H * ue)
+        x = self.sh + (self.GAP_ + sum(self.tws[:i]) + i * self.GAP_) * ue
+        return QRectF(x, self.sh + self.PAD * ue, self.tws[i] * ue, self.CARD_H * ue)
 
     def close_rect(self, i):
         c, ue = self.card_rect(i), self.ue
@@ -213,7 +244,7 @@ class PreviewPanel(GlassPopup):
             p.drawPixmap(QRectF(c.left() + 8 * ue, c.top() + 8 * ue, 14 * ue, 14 * ue), ic, QRectF(ic.rect()))
             title = w.get("title") or self.name
             draw_text(p, QRectF(c.left() + 27 * ue, c.top() + 6 * ue, c.width() - 27 * ue - 30 * ue, 18 * ue), title, 11 * ue, P["text"], True)
-            tr = QRectF(c.left() + 6 * ue, c.top() + 30 * ue, c.width() - 12 * ue, self.THUMB_H * ue)
+            tr = QRectF(c.left() + self.SIDE * ue, c.top() + self.TITLE_H * ue, c.width() - 2 * self.SIDE * ue, self.THUMB_H * ue)
             p.setPen(QPen(P["tile_edge"], 1))
             p.setBrush(P["card"])
             p.drawRoundedRect(tr, 6 * ue, 6 * ue)
@@ -433,13 +464,26 @@ class DrawerPanel(GlassPopup):
 
 # ───────────────────────── 계산기 ─────────────────────────
 class CalcPopup(GlassPopup):
+    """계산기. 위 왼쪽 '기본 | 공학용' 단추로 모드를 바꿔요. 결과 줄 위에 입력한 수식이 연한 색으로 보여요."""
     focusable = True
-    ROWS = (("AC", "±", "%", "÷"), ("7", "8", "9", "×"), ("4", "5", "6", "−"), ("1", "2", "3", "+"), ("0", ".", "="))
-    W, H, BW, BH, BG, PAD = 296.0, 364.0, 62.0, 46.0, 8.0, 12.0
+    ROWS = (("AC", "\u00b1", "%", "\u00f7"), ("7", "8", "9", "\u00d7"), ("4", "5", "6", "\u2212"), ("1", "2", "3", "+"), ("0", ".", "="))
+    # 공학용 단추 (왼쪽 3칸 x 5줄): (글자, '2nd' 를 눌렀을 때 글자, 계산기에 넘길 값, '2nd' 일 때 값)
+    SCI = (
+        (("2nd", "2nd", "2nd", "2nd"), ("(", "(", "(", "("), (")", ")", ")", ")")),
+        (("sin", "sin\u207b\u00b9", "sin(", "asin("), ("cos", "cos\u207b\u00b9", "cos(", "acos("), ("tan", "tan\u207b\u00b9", "tan(", "atan(")),
+        (("ln", "e\u02e3", "ln(", "exp("), ("log", "10\u02e3", "log(", "tenpow("), ("\u221a", "\u221b", "\u221a(", "\u221b(")),
+        (("x\u00b2", "x\u00b3", "\u00b2", "\u00b3"), ("x\u02b8", "x\u02b8", "^", "^"), ("1/x", "1/x", "\u207b\u00b9", "\u207b\u00b9")),
+        (("\u03c0", "\u03c0", "\u03c0", "\u03c0"), ("e", "e", "e", "e"), ("n!", "n!", "!", "!")),
+    )
+    W_BASIC, W_SCI, H, BW, BH, BG, PAD, TOP = 296.0, 506.0, 386.0, 62.0, 46.0, 8.0, 12.0, 100.0
 
     def __init__(self, ctl, anchor, on_closed=None):
         super().__init__(ctl)
         self.calc = M.Calc()
+        self.sci = M.SciCalc(deg=bool(getattr(ctl, "calc_deg", True)))
+        self.use_sci = bool(getattr(ctl, "calc_sci", False))      # 마지막에 쓴 모드를 이어서 써요 (위젯을 끄기 전까지)
+        self.inv = False                                           # '2nd' (역함수·e\u02e3 등) 켜짐
+        self.anchor = anchor
         self.on_closed = on_closed
         self.pressed = None
         self.closing = False
@@ -453,36 +497,101 @@ class CalcPopup(GlassPopup):
         self.activateWindow()
         QTimer.singleShot(1200, self._never_active)
 
+    @property
+    def W(self):
+        return self.W_SCI if self.use_sci else self.W_BASIC
+
+    @property
+    def cur(self):
+        return self.sci if self.use_sci else self.calc
+
+    def set_mode(self, sci):
+        if bool(sci) == self.use_sci:
+            return
+        self.use_sci = bool(sci)
+        self.ctl.calc_sci = self.use_sci
+        self.resize_content(self.W * self.ue, self.H * self.ue)
+        self.place_above(self.anchor, 14)
+        self.update()
+
+    def hdr_rects(self):
+        ue = self.ue
+        x, y = self.sh + self.PAD * ue, self.sh + self.PAD * ue
+        h = 22 * ue
+        out = {"basic": QRectF(x, y, 52 * ue, h), "sci": QRectF(x + 56 * ue, y, 64 * ue, h)}
+        if self.use_sci:
+            out["deg"] = QRectF(self.sh + (self.W - self.PAD - 52) * ue, y, 52 * ue, h)
+        return out
+
     def key_rect(self, row, col, k):
         ue = self.ue
         x = self.sh + (self.PAD + col * (self.BW + self.BG)) * ue
-        y = self.sh + (self.PAD + 76 + row * (self.BH + self.BG)) * ue
+        y = self.sh + (self.PAD + self.TOP + row * (self.BH + self.BG)) * ue
         w = (self.BW * 2 + self.BG if k == "0" else self.BW) * ue
         return QRectF(x, y, w, self.BH * ue)
 
-    def keys(self):
+    def key_defs(self):
+        """(글자, 사각형, 계산기에 넘길 값, 종류) 전부. 종류: 'sci' 공학용, 'op' 연산, 'fn' AC·±·%, 'num' 숫자."""
+        off = 3 if self.use_sci else 0
+        if self.use_sci:
+            for ri, row in enumerate(self.SCI):
+                for ci, (lab, lab2, val, val2) in enumerate(row):
+                    yield (lab2 if self.inv else lab), self.key_rect(ri, ci, lab), (val2 if self.inv else val), "sci"
         for ri, row in enumerate(self.ROWS):
-            col = 0
+            col = off
             for k in row:
-                yield k, self.key_rect(ri, col, k)
+                kind = "op" if k in ("\u00f7", "\u00d7", "\u2212", "+", "=") else ("fn" if k in ("AC", "\u00b1", "%") else "num")
+                yield k, self.key_rect(ri, col, k), k, kind
                 col += 2 if k == "0" else 1
+
+    def keys(self):
+        for lab, rect, _val, _kind in self.key_defs():
+            yield lab, rect
 
     def draw(self, p, r, P):
         ue = self.ue
-        disp = self.calc.disp
+        c = self.cur
+        # 모드 단추 (기본 | 공학용) 와 각도 단위
+        hr = self.hdr_rects()
+        for name, label in (("basic", "\uae30\ubcf8"), ("sci", "\uacf5\ud559\uc6a9")):
+            rr = hr[name]
+            on = (name == "sci") == self.use_sci
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#0a84ff") if on else (QColor(255, 255, 255, 30) if T.dark else QColor(0, 0, 0, 16)))
+            p.drawRoundedRect(rr, rr.height() / 2, rr.height() / 2)
+            draw_text(p, rr, label, 11 * ue, "#ffffff" if on else P["sub"], on, Qt.AlignCenter, elide=False)
+        if "deg" in hr:
+            draw_text(p, hr["deg"], "DEG" if self.sci.deg else "RAD", 11 * ue, P["sub"], True, Qt.AlignRight | Qt.AlignVCenter, elide=False)
+        # 윗줄: 입력한 수식 (연한 색, 길면 앞을 줄여요)
+        left, wid = r.left() + self.PAD * ue, r.width() - 2 * self.PAD * ue
+        line = c.line or ""
+        lf = QFontMetrics(font(13 * ue, False))
+        if lf.horizontalAdvance(line) > wid:
+            while len(line) > 2 and lf.horizontalAdvance("\u2026" + line) > wid:
+                line = line[1:]
+            line = "\u2026" + line
+        faint = QColor(P["text"])
+        faint.setAlpha(120)
+        draw_text(p, QRectF(left, r.top() + (self.PAD + 26) * ue, wid, 18 * ue), line, 13 * ue, faint, False, Qt.AlignRight | Qt.AlignVCenter, elide=False)
+        # 결과 줄
+        disp = c.disp
         px = 36 * ue
         fm = QFontMetrics(font(px, False))
-        while fm.horizontalAdvance(disp) > r.width() - 2 * self.PAD * ue - 8 and px > 16 * ue:
+        while fm.horizontalAdvance(disp) > wid - 8 and px > 16 * ue:
             px -= 2 * ue
             fm = QFontMetrics(font(px, False))
-        draw_text(p, QRectF(r.left() + self.PAD * ue, r.top() + self.PAD * ue + 4 * ue, r.width() - 2 * self.PAD * ue, 60 * ue), disp, px, P["text"], False, Qt.AlignRight | Qt.AlignBottom, elide=False)
-        for k, kr in self.keys():
-            op = k in ("÷", "×", "−", "+", "=")
-            fn = k in ("AC", "±", "%")
+        draw_text(p, QRectF(left, r.top() + (self.PAD + 44) * ue, wid, 48 * ue), disp, px, P["text"], False, Qt.AlignRight | Qt.AlignBottom, elide=False)
+        for k, kr, _val, kind in self.key_defs():
+            op = kind == "op"
+            fn = kind == "fn"
             if op:
                 bg = QColor("#0a84ff")
             elif fn:
                 bg = QColor(255, 255, 255, 72) if T.dark else QColor(0, 0, 0, 36)
+            elif kind == "sci":
+                bg = QColor(255, 255, 255, 24) if T.dark else QColor(0, 0, 0, 12)
+                if k == "2nd" and self.inv:
+                    bg = QColor("#0a84ff")
             else:
                 bg = QColor(255, 255, 255, 36) if T.dark else QColor(0, 0, 0, 18)
             if self.pressed == k:
@@ -490,25 +599,44 @@ class CalcPopup(GlassPopup):
             p.setPen(Qt.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(kr, self.BH / 2 * ue, self.BH / 2 * ue)
-            col = "#ffffff" if op else P["text"]
+            col = "#ffffff" if (op or (k == "2nd" and self.inv)) else P["text"]
+            size = (15 if kind == "sci" else 19) * ue
             if k == "0":
-                draw_text(p, kr.adjusted(19 * ue, 0, 0, 0), k, 19 * ue, col, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+                draw_text(p, kr.adjusted(19 * ue, 0, 0, 0), k, size, col, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
             else:
-                draw_text(p, kr, k, 19 * ue, col, False, Qt.AlignCenter, elide=False)
+                draw_text(p, kr, k, size, col, False, Qt.AlignCenter, elide=False)
 
     def _key_at(self, pos):
-        for k, kr in self.keys():
+        for k, kr, val, _kind in self.key_defs():
             if kr.contains(pos):
-                return k
+                return k, val
         return None
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            k = self._key_at(e.position())
-            if k:
-                self.pressed = k
-                self.calc.press(k)
-                self.update()
+        if e.button() != Qt.LeftButton:
+            return
+        hr = self.hdr_rects()
+        if hr["basic"].contains(e.position()):
+            self.set_mode(False)
+            return
+        if hr["sci"].contains(e.position()):
+            self.set_mode(True)
+            return
+        if "deg" in hr and hr["deg"].contains(e.position()):
+            self.sci.deg = not self.sci.deg
+            self.ctl.calc_deg = self.sci.deg
+            self.sci._refresh()
+            self.update()
+            return
+        hit = self._key_at(e.position())
+        if hit:
+            k, val = hit
+            self.pressed = k
+            if val == "2nd":
+                self.inv = not self.inv
+            else:
+                self.cur.press(val)
+            self.update()
 
     def mouseReleaseEvent(self, e):
         self.pressed = None
@@ -517,16 +645,21 @@ class CalcPopup(GlassPopup):
     def keyPressEvent(self, e):
         t = e.text()
         key = e.key()
+        c = self.cur
         if key == Qt.Key_Escape:
             self.close_now()
         elif key in (Qt.Key_Return, Qt.Key_Enter):
-            self.calc.press("=")
+            c.press("=")
         elif key == Qt.Key_Backspace:
-            self.calc.press("⌫")
+            c.press("\u232b")
         elif key == Qt.Key_Delete or t in ("c", "C"):
-            self.calc.press("AC")
-        elif t and (t.isdigit() or t in ".+-*/x=%"):
-            self.calc.press("×" if t == "x" else t)
+            c.press("AC")
+        elif self.use_sci and t in ("(", ")", "^", "!"):
+            c.press(t)
+        elif self.use_sci and t in ("p", "P"):
+            c.press("\u03c0")
+        elif t and (t in tuple("0123456789") or t in tuple(".+-*/x=%")):
+            c.press("\u00d7" if t == "x" else t)
         self.update()
 
     def close_now(self):
@@ -561,3 +694,234 @@ class CalcPopup(GlassPopup):
             self.activateWindow()
             return
         self.close_now()
+
+
+# ───────────────────────── 검색창 ─────────────────────────
+class SearchPopup(GlassPopup):
+    """윈도우 키를 눌렀을 때 독 위에 뜨는 프로그램 검색창. 글자를 치면 시작 메뉴·바탕화면 바로가기에서 찾아 보여주고,
+    ↑↓ 로 고르고 Enter 로 실행, Esc 로 닫아요. 글자 입력은 QLineEdit 이 맡아서 한글 입력기(조합 중인 글자)도 그대로 돼요."""
+    focusable = True
+    W, PAD, IN_H, ROW_H, MAXR = 440.0, 12.0, 40.0, 34.0, 6
+
+    def __init__(self, ctl, anchor, find, launch, on_closed=None):
+        super().__init__(ctl)
+        self.anchor, self.find, self.launch, self.on_closed = anchor, find, launch, on_closed
+        self.hits, self.sel = [], 0
+        self.closing = False
+        self._was_active = False
+        self._born = time.monotonic()
+        self.radius = 20 * self.ue
+        P = palette()
+        self.edit = QLineEdit(self)
+        self.edit.setPlaceholderText("프로그램 검색")
+        self.edit.setFont(font(17 * self.ue, False))
+        self.edit.setStyleSheet(f"QLineEdit{{background:transparent;border:none;color:{QColor(P['text']).name()};selection-background-color:#0a84ff;}}")
+        self.edit.textChanged.connect(self._changed)
+        self.edit.installEventFilter(self)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._layout()
+        self.appear(110)
+        self.activateWindow()
+        self.edit.setFocus()
+        QTimer.singleShot(1200, self._never_active)
+
+    def _h(self, n):
+        return self.PAD * 2 + self.IN_H + (n * self.ROW_H + 8 if n else 0)
+
+    def _layout(self):
+        ue = self.ue
+        self.resize_content(self.W * ue, self._h(len(self.hits)) * ue)
+        scr = self.ctl.screen_rect()
+        left = M.clamp_left(self.anchor.center().x(), self.cw, scr.left(), scr.right() + 1)
+        top = self.anchor.top() - round(14 * ue) - round(self._h(self.MAXR) * ue)          # 맨 윗줄(입력칸) 자리는 고정, 결과만 아래로 늘어나요
+        self.move(round(left) - self.sh, max(scr.top(), top) - self.sh)
+        self.edit.setGeometry(round(self.sh + (self.PAD + 32) * ue), round(self.sh + self.PAD * ue), round((self.W - 2 * self.PAD - 32) * ue), round(self.IN_H * ue))
+
+    def row_rect(self, i):
+        ue = self.ue
+        return QRectF(self.sh + self.PAD * ue, self.sh + (self.PAD + self.IN_H + 8 + i * self.ROW_H) * ue, (self.W - 2 * self.PAD) * ue, self.ROW_H * ue)
+
+    def _changed(self, text):
+        q = text.strip()
+        try:
+            self.hits = list(self.find(q))[: self.MAXR] if q else []
+        except Exception as exc:                                 # noqa: BLE001
+            print("검색 실패:", exc)
+            self.hits = []
+        self.sel = 0
+        self._layout()
+        self.update()
+
+    def draw(self, p, r, P):
+        ue = self.ue
+        # 돋보기
+        c = QPointF(r.left() + (self.PAD + 14) * ue, r.top() + (self.PAD + self.IN_H / 2 - 1) * ue)
+        pen = QPen(QColor(P["sub"]), 2 * ue)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(c, 6 * ue, 6 * ue)
+        p.drawLine(QPointF(c.x() + 4.6 * ue, c.y() + 4.6 * ue), QPointF(c.x() + 9 * ue, c.y() + 9 * ue))
+        for i, (name, _path) in enumerate(self.hits):
+            rr = self.row_rect(i).translated(-self.sh + r.left(), -self.sh + r.top())
+            on = i == self.sel
+            if on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#0a84ff"))
+                p.drawRoundedRect(rr, 9 * ue, 9 * ue)
+            draw_text(p, rr.adjusted(12 * ue, 0, -12 * ue, 0), name, 14 * ue, "#ffffff" if on else P["text"], False, Qt.AlignLeft | Qt.AlignVCenter)
+
+    def eventFilter(self, obj, e):
+        if obj is self.edit and e.type() == QEvent.KeyPress:
+            k = e.key()
+            if k == Qt.Key_Escape:
+                self.close_now()
+                return True
+            if k in (Qt.Key_Return, Qt.Key_Enter):
+                self.run(self.sel)
+                return True
+            if k in (Qt.Key_Down, Qt.Key_Tab) and self.hits:
+                self.sel = (self.sel + 1) % len(self.hits)
+                self.update()
+                return True
+            if k in (Qt.Key_Up, Qt.Key_Backtab) and self.hits:
+                self.sel = (self.sel - 1) % len(self.hits)
+                self.update()
+                return True
+        return super().eventFilter(obj, e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            for i in range(len(self.hits)):
+                if self.row_rect(i).contains(e.position()):
+                    self.run(i)
+                    return
+
+    def run(self, i):
+        if 0 <= i < len(self.hits):
+            self.launch(self.hits[i][1])
+            self.close_now()
+
+    def close_now(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.disappear(110)
+        QTimer.singleShot(160, self._finish)
+
+    def _finish(self):
+        self.hide()
+        self.deleteLater()
+        if self.on_closed:
+            self.on_closed()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.ActivationChange and not self.closing:
+            if self.isActiveWindow():
+                self._was_active = True
+            elif self._was_active:
+                QTimer.singleShot(60, self._maybe_close)
+        super().changeEvent(e)
+
+    def _never_active(self):
+        if not self._was_active and not self.closing:
+            self.close_now()
+
+    def _maybe_close(self):
+        if self.closing or self.isActiveWindow():
+            return
+        if time.monotonic() - self._born < 0.5:
+            self.activateWindow()
+            return
+        self.close_now()
+
+
+# ───────────────────────── 상태 막대 ─────────────────────────
+class StatusBar(GlassPopup):
+    """화면 오른쪽 아래의 작은 막대: 장치 배터리(가장 낮은 값)와 소리. 작업 표시줄을 숨기면 사라지는 볼륨·배터리 표시를 대신해요.
+    소리 칸: 누르면 음소거 켜기/끄기, 마우스 휠로 5%씩 조절. 배터리 자세한 내용은 오른쪽 아래 모서리에 마우스를 올리면 뜨는 배터리 팝업을 써요."""
+    H, TILE_W, PAD, GAP = 40.0, 84.0, 8.0, 4.0
+
+    def __init__(self, ctl, on_mute=None, on_volume=None):
+        super().__init__(ctl)
+        self.on_mute, self.on_volume = on_mute, on_volume
+        self.ue_last = 0.0
+        self.batt, self.vol, self.muted = None, -1, False          # 배터리 % (없으면 None), 음량 % (모르면 -1), 음소거
+        self.radius = 16 * self.ue
+        self.relayout()
+
+    def relayout(self):
+        ue = self.ue
+        self.radius = 16 * ue
+        self.resize_content((self.PAD * 2 + self.TILE_W * 2 + self.GAP) * ue, self.H * ue)
+
+    def tile(self, i):
+        ue = self.ue
+        return QRectF(self.sh + (self.PAD + i * (self.TILE_W + self.GAP)) * ue, self.sh + 4 * ue, self.TILE_W * ue, (self.H - 8) * ue)
+
+    def set_state(self, batt, vol, muted):
+        if (batt, vol, bool(muted)) != (self.batt, self.vol, self.muted):
+            self.batt, self.vol, self.muted = batt, vol, bool(muted)
+            self.update()
+
+    def draw(self, p, r, P):
+        ue = self.ue
+        txt = QColor(P["text"])
+        # 배터리 칸
+        t0 = self.tile(0).translated(-self.sh + r.left(), -self.sh + r.top())
+        low = self.batt is not None and self.batt <= 20
+        self._battery_icon(p, QRectF(t0.left() + 8 * ue, t0.center().y() - 6 * ue, 24 * ue, 12 * ue), self.batt, low, txt)
+        draw_text(p, t0.adjusted(38 * ue, 0, 0, 0), "--" if self.batt is None else f"{self.batt}%", 14 * ue, QColor("#ff9f0a") if low else txt, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+        # 소리 칸
+        t1 = self.tile(1).translated(-self.sh + r.left(), -self.sh + r.top())
+        self._speaker_icon(p, QRectF(t1.left() + 8 * ue, t1.center().y() - 9 * ue, 22 * ue, 18 * ue), self.vol, self.muted, txt)
+        label = "--" if self.vol < 0 else ("음소거" if self.muted else f"{self.vol}%")
+        draw_text(p, t1.adjusted(38 * ue, 0, 0, 0), label, 14 * ue, txt, False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+
+    @staticmethod
+    def _battery_icon(p, r, pct, low, col):
+        ue = r.height() / 12.0
+        pen = QPen(col, 1.4 * ue)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        body = QRectF(r.left(), r.top(), r.width() - 3 * ue, r.height())
+        p.drawRoundedRect(body, 3 * ue, 3 * ue)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(body.right() + 1 * ue, r.center().y() - 2.5 * ue, 2 * ue, 5 * ue), 1 * ue, 1 * ue)
+        if pct is not None:
+            w = max(1.5 * ue, (body.width() - 4 * ue) * max(0, min(100, pct)) / 100.0)
+            p.setBrush(QColor("#ff9f0a") if low else QColor("#30d158"))
+            p.drawRoundedRect(QRectF(body.left() + 2 * ue, body.top() + 2 * ue, w, body.height() - 4 * ue), 1.5 * ue, 1.5 * ue)
+
+    @staticmethod
+    def _speaker_icon(p, r, vol, muted, col):
+        u = r.height() / 18.0
+        cy = r.center().y()
+        x = r.left()
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(QPolygonF([QPointF(x, cy - 3.5 * u), QPointF(x + 4 * u, cy - 3.5 * u), QPointF(x + 9 * u, cy - 8 * u),
+                                 QPointF(x + 9 * u, cy + 8 * u), QPointF(x + 4 * u, cy + 3.5 * u), QPointF(x, cy + 3.5 * u)]))
+        pen = QPen(col, 1.6 * u)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if muted or vol == 0:
+            p.drawLine(QPointF(x + 12 * u, cy - 4 * u), QPointF(x + 18 * u, cy + 4 * u))
+            p.drawLine(QPointF(x + 18 * u, cy - 4 * u), QPointF(x + 12 * u, cy + 4 * u))
+        else:
+            waves = 1 if vol < 34 else (2 if vol < 67 else 3)
+            for i in range(waves):
+                rr = (4 + 3 * i) * u
+                p.drawArc(QRectF(x + 9 * u - rr + 2 * u, cy - rr, rr * 2, rr * 2), -45 * 16, 90 * 16)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.tile(1).contains(e.position()) and self.on_mute:
+            self.on_mute()
+
+    def wheelEvent(self, e):
+        if self.on_volume and self.vol >= 0 and self.tile(1).contains(e.position()):
+            step = 5 if e.angleDelta().y() > 0 else -5
+            self.on_volume(max(0, min(100, self.vol + step)))
+            e.accept()

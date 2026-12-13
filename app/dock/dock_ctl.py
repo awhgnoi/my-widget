@@ -21,7 +21,7 @@ import ui_style as UI
 from appconfig import DEFAULT_CONFIG
 from common import find_shortcut, open_target
 from dock_icons import IconBank
-from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, PreviewPanel, TipLabel
+from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, PreviewPanel, SearchPopup, StatusBar, TipLabel
 from dock_view import DockView, DragGhost
 from todo_popup import TodoPopup
 
@@ -90,6 +90,9 @@ class DockController(QObject):
         self.drag, self.ext, self.ghost = None, None, None
         self.in_menu = False
         self.memo_pop = self.calc_pop = None
+        self._bt_timer = None
+        self.search_pop, self._search_token, self.key_hooked = None, None, False       # 윈도우 키로 뜨는 검색창, 키 가로채기 켜짐 여부
+        self.calc_sci, self.calc_deg = False, True                       # 계산기 마지막 모드(공학용 여부, 각도 단위)
         self._memo_token = self._calc_token = None
         self.todo_from_dock = False
         self._was_open = set()
@@ -105,6 +108,7 @@ class DockController(QObject):
         self.memo_items = todo_store.load(S.MEMO_FILE)
         self.view = DockView(self)
         self.tip, self.preview, self.dl, self.drawer = TipLabel(self), PreviewPanel(self), DownloadStrip(self), DrawerPanel(self)
+        self.status = StatusBar(self, on_mute=lambda: self.main.vol.toggle_mute(), on_volume=lambda p: self.main.vol.set_percent(p))   # 오른쪽 아래 상태 막대
         self.thumbs = ThumbLoader()
         self.thumbs.ready.connect(self.on_thumb)
         self.vis_anim = anim.Anim(parent=self)
@@ -167,6 +171,75 @@ class DockController(QObject):
         if self.tb_hidden or self.conf().get("hide_taskbar", True):
             self.apply_taskbar()
 
+    def apply_keyhook(self):
+        """'win_search' 가 켜져 있으면 윈도우 키 단독 입력을 가로채서 시작 메뉴 대신 검색창을 띄워요 (Win+E 같은 조합은 그대로)."""
+        c = self.conf()
+        win, bt = bool(c.get("win_search", True)), bool(c.get("widget_key", True))
+        want = win or bt
+        if want:
+            W.set_key_options(win, bt)
+        if want and not self.key_hooked:
+            self.key_hooked = bool(W.install_key_hook(self._win_tap, self._bt_tap))
+            self.note(f"키 가로채기(윈도우 키 {'켬' if win else '끔'}, ` 키 {'켬' if bt else '끔'}): " + ("켜짐" if self.key_hooked else "켜지 못함 (윈도우가 아니거나 훅 실패)"))
+        elif not want and self.key_hooked:
+            W.remove_key_hook()
+            self.key_hooked = False
+            self.note("키 가로채기: 원래대로 되돌림")
+
+    LONG_PRESS_MS = 600
+
+    def _bt_tap(self, down):
+        """` 키: 짧게 누르면 위젯 열기·닫기, 0.6초 넘게 누르고 있으면 전체 설정 창 (훅 안에서 불리므로 화면 쪽 일로 넘겨요)."""
+        QTimer.singleShot(0, self.bt_down if down else self.bt_up)
+
+    def bt_down(self):
+        if self._bt_timer is None:
+            self._bt_timer = QTimer(self)
+            self._bt_timer.setSingleShot(True)
+            self._bt_timer.timeout.connect(self._bt_long)
+        self._bt_timer.start(self.LONG_PRESS_MS)
+
+    def _bt_long(self):
+        self.note("` 키 길게 누름: 전체 설정 열기")
+        self.main.open_settings()
+
+    def bt_up(self):
+        t = self._bt_timer
+        if t is not None and t.isActive():                 # 길게 누르기 시간이 되기 전에 뗐으면 짧게 누른 것
+            t.stop()
+            self.main.toggle_by_key()
+
+    def _win_tap(self):
+        """키 훅 안에서 불리므로 바로 일하지 않고 화면 쪽 일로 넘겨요."""
+        QTimer.singleShot(0, self.open_search)
+
+    @safe
+    def open_search(self):
+        if self.search_pop is not None:                    # 이미 떠 있으면 닫기(토글)
+            self.search_pop.close_now()
+            return
+        self.close_editors()
+        self.set_visible(True)
+        scr, v = self.screen_rect(), self.view
+        w, h = v.width(), v.height()
+        anchor = QRect(scr.left() + (scr.width() - w) // 2, scr.bottom() + 1 - h, w, h)      # 독이 다 올라왔을 때의 자리
+        token = object()
+        self._search_token = token
+        self.last_near = time.monotonic()
+        self.search_pop = SearchPopup(self, anchor, self.search_find, self.search_launch, on_closed=lambda: self._editor_closed("search", token))
+
+    @staticmethod
+    def search_find(q):
+        from common import search_shortcuts
+        ql = q.lower()
+        hits = search_shortcuts(q, limit=100000)
+        hits.sort(key=lambda h: (not h[0].lower().startswith(ql), len(h[0]), h[0].lower()))     # 앞부분이 맞는 것·짧은 이름 먼저
+        return hits[:6]
+
+    def search_launch(self, path):
+        self.note(f"검색창에서 실행: {path}")
+        W.shell_launch(path)
+
     def apply_config(self):
         """설정(크기·겹침 수 등)이나 모니터·배율이 바뀌었을 때."""
         c = self.conf()
@@ -178,6 +251,7 @@ class DockController(QObject):
             self.max_pct = 70.0
         self.view.stack_max = int(c["stack_max"])
         self.apply_taskbar(restore_if_off=True)
+        self.apply_keyhook()
         self.bank.clear()
         self.relayout()
         self.view.update()
@@ -202,6 +276,39 @@ class DockController(QObject):
         x = scr.left() + (scr.width() - w) // 2
         y = scr.bottom() + 1 - h - shift + round((1.0 - self.vis) * h * 0.85)
         v.move(x, y)
+        self.place_status()
+
+    def place_status(self):
+        """상태 막대: 화면 오른쪽 아래. 독과 함께 올라오고 내려가요 (설정 dock.status_bar 가 꺼져 있거나 배터리 팝업이 떠 있으면 숨김)."""
+        st = self.status
+        on = bool(self.conf().get("status_bar", True)) and self.vis > 0.001 and not self._bt_hover_on()
+        if not on:
+            if st.isVisible():
+                st.hide()
+            return
+        scr, ue = self.screen_rect(), self.ue
+        if abs(st.ue_last - ue) > 1e-4:
+            st.ue_last = ue
+            st.relayout()
+        m = round(14 * ue)
+        x = scr.right() + 1 - m - st.width() + st.sh
+        y = scr.bottom() + 1 - m - st.height() + st.sh + round((1.0 - self.vis) * (st.height() + m))
+        st.move(x, y)
+        st.setWindowOpacity(min(1.0, self.vis))
+        if not st.isVisible():
+            st.show()
+            st.raise_()
+
+    def _bt_hover_on(self):
+        h = getattr(self.main, "hovers", {}).get("bt")
+        return bool(h is not None and h.on)
+
+    def update_status(self):
+        """장치 배터리 중 가장 낮은 값과 소리 상태를 상태 막대에 알려줘요."""
+        levels = [d.get("battery") for d in (self.main.bt_devices or []) if isinstance(d.get("battery"), (int, float))]
+        pct, muted = self.main.vstate
+        self.status.set_state(int(min(levels)) if levels else None, int(pct), muted)
+        self.place_status()
 
     def _tile_global(self, name):
         return self.view.global_rect(self.view.tile_rect(name))
@@ -244,6 +351,7 @@ class DockController(QObject):
     def _vis_done(self):
         if not self.vis_target and self.vis <= 0.001:
             self.view.hide()
+            self.status.hide()
 
     def _set_drawer_t(self, v):
         self.drawer_t = float(v)
@@ -278,7 +386,8 @@ class DockController(QObject):
     def poll(self):
         now = time.monotonic()
         pos = QCursor.pos()
-        near = self._near(pos)
+        self.update_status()
+        near = self._near(pos) or self.search_pop is not None          # 검색창이 떠 있는 동안은 독이 내려가지 않아요
         if near:
             self.last_near = now
         c = self.conf()
@@ -411,6 +520,9 @@ class DockController(QObject):
         if pop is not None:
             pop.close_now()
         pop, self.calc_pop, self._calc_token = self.calc_pop, None, None
+        if pop is not None:
+            pop.close_now()
+        pop, self.search_pop, self._search_token = self.search_pop, None, None
         if pop is not None:
             pop.close_now()
         if self.todo_from_dock and self.main.todo_pop is not None:
@@ -662,6 +774,8 @@ class DockController(QObject):
             self.memo_pop, self._memo_token = None, None
         elif which == "calc" and token is self._calc_token:
             self.calc_pop, self._calc_token = None, None
+        elif which == "search" and token is self._search_token:
+            self.search_pop, self._search_token = None, None
 
     def preview_pick(self, hwnd):
         W.activate(hwnd)
@@ -901,6 +1015,11 @@ class DockController(QObject):
     def shutdown(self):
         for t in self.timers + [self.hover_t, self.leave_t]:
             t.stop()
+        if self._bt_timer is not None:
+            self._bt_timer.stop()
+        if self.key_hooked:                                # 윈도우 키는 원래 동작(시작 메뉴)으로 되돌려요
+            W.remove_key_hook()
+            self.key_hooked = False
         if self.tb_hidden:                                 # 끝낼 때는 항상 작업 표시줄을 되돌려요
             self.tb_hidden = False
             n = W.set_taskbar_visible(True)
@@ -913,6 +1032,6 @@ class DockController(QObject):
             self.ghost.hide()
             self.ghost.deleteLater()
             self.ghost = None
-        for w in (self.tip, self.preview, self.dl, self.drawer, self.view):
+        for w in (self.tip, self.preview, self.dl, self.drawer, self.status, self.view):
             w.hide()
             w.deleteLater()

@@ -368,6 +368,7 @@ class Calc:
 
     def reset(self):
         self.disp, self.acc, self.op, self.fresh = "0", None, None, True
+        self.line = ""                                                # 화면 윗줄(연한 색)에 보일 입력한 수식
 
     def _cur(self):
         try:
@@ -398,8 +399,377 @@ class Calc:
         elif k == "=":
             if self.op is None or self.acc is None:
                 return
+            self.line = f"{calc_fmt(self.acc)} {self.op} {calc_fmt(cur)} ="
             self.disp = calc_fmt(calc_run(self.acc, cur, self.op))
             self.acc, self.op, self.fresh = None, None, True
         elif k in self.OPS:
             acc = calc_run(self.acc, cur, self.op) if self.op is not None and self.acc is not None and not self.fresh else cur
             self.acc, self.op, self.fresh, self.disp = acc, k, True, calc_fmt(acc)
+            self.line = f"{calc_fmt(acc)} {k}"
+
+
+# ───────────────────────── 공학용 계산기 ─────────────────────────
+class CalcError(Exception):
+    pass
+
+
+class SciCalc:
+    """공학용 계산기: 수식을 입력한 대로 모아 두었다가 '='를 누르면 한 번에 계산해요(곱셈·나눗셈이 먼저, 괄호·거듭제곱·함수 지원).
+    화면 윗줄(line)에는 입력한 수식이, 아랫줄(disp)에는 입력 중인 숫자나 지금까지의 계산값이 나와요."""
+    BIN = ("+", "\u2212", "\u00d7", "\u00f7", "^")
+    POST = ("!", "%", "\u00b2", "\u00b3", "\u207b\u00b9")                 # ! % ² ³ ⁻¹
+    FUNCS = ("sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "ln(", "log(", "\u221a(", "\u221b(", "exp(", "tenpow(")
+    CONSTS = {"\u03c0": 3.141592653589793, "e": 2.718281828459045}
+    SHOW = {"asin(": "sin\u207b\u00b9(", "acos(": "cos\u207b\u00b9(", "atan(": "tan\u207b\u00b9(", "exp(": "e\u02e3(", "tenpow(": "10\u02e3(", "*": "\u00d7"}
+    MAXLEN = 15
+
+    def __init__(self, deg=True):
+        self.deg = deg
+        self.reset()
+
+    def reset(self):
+        self.toks, self.done, self.result = [], False, ""
+        self.disp, self.line = "0", ""
+
+    # --- 토큰 종류
+    @staticmethod
+    def _isnum(t):
+        return bool(t) and (t[0] in "0123456789.")
+
+    def _operand_end(self, t):
+        return self._isnum(t) or t in self.CONSTS or t == ")" or t in self.POST
+
+    def _depth(self):
+        d = 0
+        for t in self.toks:
+            if t in self.FUNCS or t == "(":
+                d += 1
+            elif t == ")":
+                d -= 1
+        return d
+
+    # --- 입력
+    def press(self, k):
+        k = {"*": "\u00d7", "/": "\u00f7", "-": "\u2212", "\u00b7": "\u00d7"}.get(k, k)
+        if k == "AC":
+            self.reset()
+            return
+        if k == "\u232b":
+            self._backspace()
+        elif k == "=":
+            self._equals()
+        else:
+            self._enter(k)
+        self._refresh()
+
+    def _fresh_start(self):
+        """'=' 뒤에 새로 입력을 시작할 때: 이전 식을 비워요."""
+        if self.done:
+            self.toks.clear()                                       # 같은 목록 객체를 그대로 써서 호출한 쪽의 참조가 어긋나지 않게 해요
+            self.done, self.result = False, ""
+
+    def _enter(self, k):
+        t = self.toks
+        if k in ("\u00b1",):
+            self._negate()
+            return
+        if k in tuple("0123456789."):
+            self._fresh_start()
+            if t and self._isnum(t[-1]) and "e" not in t[-1]:
+                cur = t[-1]
+                if k == "." and "." in cur:
+                    return
+                if len(cur) < self.MAXLEN:
+                    t[-1] = cur + k
+                return
+            if t and self._operand_end(t[-1]):
+                t.append("\u00d7")
+            t.append("0." if k == "." else k)
+            return
+        if k in self.BIN:
+            if self.done:
+                if self.result in ("", "\uc624\ub958"):
+                    self.reset()
+                else:
+                    self.toks, self.done = [self.result], False
+                    t = self.toks
+            if not t:
+                if k == "\u2212":
+                    t.append("\u2212")
+                elif k in ("+",):
+                    return
+                else:
+                    t.extend(["0", k])
+                return
+            if t[-1] in self.BIN:
+                if k == "\u2212" and t[-1] in ("\u00d7", "\u00f7", "^"):
+                    t.append("\u2212")                              # 5×−3 처럼 뒤의 마이너스는 부호
+                else:
+                    t[-1] = k
+            elif t[-1] == "(" or t[-1] in self.FUNCS:
+                if k == "\u2212":
+                    t.append("\u2212")
+            else:
+                t.append(k)
+            return
+        if k in self.POST:
+            self._fresh_start()
+            if t and self._operand_end(t[-1]):
+                t.append(k)
+            return
+        if k in self.CONSTS or k in self.FUNCS or k == "(":
+            self._fresh_start()
+            if t and self._operand_end(t[-1]):
+                if k not in self.CONSTS or not (self._isnum(t[-1])):      # 2π 처럼 숫자 바로 뒤의 상수는 곱하기를 생략
+                    t.append("\u00d7")
+            t.append(k)
+            return
+        if k == ")":
+            if self._depth() > 0 and t and self._operand_end(t[-1]):
+                t.append(")")
+
+    def _negate(self):
+        t = self.toks
+        self._fresh_start()
+        t = self.toks
+        if not t:
+            t.append("\u2212")
+            return
+        i = len(t) - 1
+        if not self._operand_end(t[i]) or t[i] == ")":
+            return
+        unary = i >= 1 and t[i - 1] == "\u2212" and (i == 1 or t[i - 2] in self.BIN or t[i - 2] == "(" or t[i - 2] in self.FUNCS)
+        if unary:
+            del t[i - 1]
+        else:
+            t.insert(i, "\u2212")
+
+    def _backspace(self):
+        if self.done:
+            self.reset()
+            return
+        t = self.toks
+        if not t:
+            return
+        if self._isnum(t[-1]) and len(t[-1]) > 1:
+            t[-1] = t[-1][:-1]
+            if t[-1] in ("0", ""):
+                t.pop()
+        else:
+            t.pop()
+
+    def _equals(self):
+        if self.done or not self.toks:
+            return
+        t = list(self.toks)
+        while t and (t[-1] in self.BIN or t[-1] == "\u2212"):
+            t.pop()
+        if not t:
+            return
+        depth = 0
+        for x in t:
+            depth += 1 if (x in self.FUNCS or x == "(") else (-1 if x == ")" else 0)
+        t.extend([")"] * max(0, depth))
+        self.line_toks = t
+        try:
+            val = self.evaluate(t)
+            self.result = repr(val)
+            self.disp = calc_fmt(val)
+            self.line = self.text_of(t) + " ="
+        except CalcError:
+            self.result, self.disp = "\uc624\ub958", "\uc624\ub958"
+            self.line = self.text_of(t) + " ="
+        self.toks = t
+        self.done = True
+
+    # --- 화면
+    def text_of(self, toks):
+        out = []
+        for i, x in enumerate(toks):
+            shown = self.SHOW.get(x, x)
+            binary = x in self.BIN and (x != "\u2212" or (i > 0 and self._operand_end(toks[i - 1])))     # 맨 앞이나 연산자 뒤의 마이너스는 부호
+            out.append(f" {shown} " if binary else shown)
+        return "".join(out).strip()
+
+    def _refresh(self):
+        if self.done:
+            return
+        t = self.toks
+        self.line = self.text_of(t)
+        if not t:
+            self.disp = "0"
+            return
+        if self._isnum(t[-1]):
+            self.disp = t[-1]
+            if len(t) == 1:
+                return
+        tt = list(t)
+        while tt and (tt[-1] in self.BIN or tt[-1] == "\u2212"):
+            tt.pop()
+        depth = sum(1 if (x in self.FUNCS or x == "(") else (-1 if x == ")" else 0) for x in tt)
+        tt.extend([")"] * max(0, depth))
+        if not tt or (len(tt) == 1 and self._isnum(tt[0])):
+            return
+        try:
+            self.disp = calc_fmt(self.evaluate(tt))
+        except CalcError:
+            pass                                                    # 아직 덜 쓴 식이면 아랫줄은 그대로 둬요
+
+    # --- 계산 (eval 을 쓰지 않고 직접 해석해요)
+    def evaluate(self, toks):
+        import math
+        self._t, self._i = list(toks), 0
+        try:
+            v = self._expr()
+            if self._i != len(self._t):
+                raise CalcError("식이 끝나지 않았어요")
+            if isinstance(v, complex) or not math.isfinite(v):
+                raise CalcError("계산할 수 없어요")
+            return float(v)
+        except (ZeroDivisionError, OverflowError, ValueError) as exc:
+            raise CalcError(str(exc))
+
+    def _peek(self):
+        return self._t[self._i] if self._i < len(self._t) else None
+
+    def _next(self):
+        t = self._peek()
+        self._i += 1
+        return t
+
+    def _expr(self):
+        v = self._term()
+        while self._peek() in ("+", "\u2212"):
+            op = self._next()
+            r = self._term()
+            v = v + r if op == "+" else v - r
+        return v
+
+    def _starts_factor(self, t):
+        return t is not None and (self._isnum(t) or t in self.CONSTS or t == "(" or t in self.FUNCS)
+
+    def _term(self):
+        v = self._unary()
+        while True:
+            t = self._peek()
+            if t in ("\u00d7", "\u00f7"):
+                self._next()
+                r = self._unary()
+                if t == "\u00d7":
+                    v = v * r
+                else:
+                    if r == 0:
+                        raise CalcError("0으로 나눌 수 없어요")
+                    v = v / r
+            elif self._starts_factor(t):                            # 2π, 3(4+5), 2sin(30) 처럼 곱하기 생략
+                v = v * self._unary()
+            else:
+                return v
+
+    def _unary(self):
+        t = self._peek()
+        if t in ("+", "\u2212"):
+            self._next()
+            v = self._unary()
+            return -v if t == "\u2212" else v
+        return self._power()
+
+    def _power(self):
+        base = self._postfix()
+        if self._peek() == "^":
+            self._next()
+            ex = self._unary()
+            if base == 0 and ex < 0:
+                raise CalcError("0의 음수 거듭제곱")
+            v = base ** ex
+            if isinstance(v, complex):
+                raise CalcError("실수가 아니에요")
+            return v
+        return base
+
+    def _postfix(self):
+        import math
+        v = self._primary()
+        while self._peek() in self.POST:
+            p = self._next()
+            if p == "!":
+                if v < 0 or v != int(v) or v > 170:
+                    raise CalcError("팩토리얼 범위 밖")
+                v = float(math.factorial(int(v)))
+            elif p == "%":
+                v = v / 100
+            elif p == "\u00b2":
+                v = v * v
+            elif p == "\u00b3":
+                v = v * v * v
+            elif p == "\u207b\u00b9":
+                if v == 0:
+                    raise CalcError("0의 역수")
+                v = 1 / v
+        return v
+
+    def _primary(self):
+        import math
+        t = self._next()
+        if t is None:
+            raise CalcError("식이 덜 끝났어요")
+        if self._isnum(t):
+            try:
+                return float(t)
+            except ValueError:
+                raise CalcError("숫자가 이상해요")
+        if t in self.CONSTS:
+            return self.CONSTS[t]
+        if t == "(":
+            v = self._expr()
+            if self._next() != ")":
+                raise CalcError("괄호가 안 닫혔어요")
+            return v
+        if t in self.FUNCS:
+            v = self._expr()
+            if self._peek() == ")":
+                self._next()
+            return self._func(t, v, math)
+        raise CalcError("알 수 없는 입력")
+
+    def _snap(self, v):
+        return 0.0 if abs(v) < 1e-14 else v
+
+    def _func(self, name, v, math):
+        rad = (lambda x: x) if not self.deg else math.radians
+        if name == "sin(":
+            return self._snap(math.sin(rad(v)))
+        if name == "cos(":
+            return self._snap(math.cos(rad(v)))
+        if name == "tan(":
+            c = math.cos(rad(v))
+            if abs(c) < 1e-14:
+                raise CalcError("tan 정의 안 됨")
+            return self._snap(math.tan(rad(v)))
+        if name in ("asin(", "acos("):
+            if v < -1 or v > 1:
+                raise CalcError("범위 밖")
+            r = math.asin(v) if name == "asin(" else math.acos(v)
+            return math.degrees(r) if self.deg else r
+        if name == "atan(":
+            r = math.atan(v)
+            return math.degrees(r) if self.deg else r
+        if name == "ln(":
+            if v <= 0:
+                raise CalcError("로그의 값은 0보다 커야 해요")
+            return math.log(v)
+        if name == "log(":
+            if v <= 0:
+                raise CalcError("로그의 값은 0보다 커야 해요")
+            return math.log10(v)
+        if name == "\u221a(":
+            if v < 0:
+                raise CalcError("음수의 제곱근")
+            return math.sqrt(v)
+        if name == "\u221b(":
+            return math.copysign(abs(v) ** (1 / 3), v)
+        if name == "exp(":
+            return math.exp(v)
+        if name == "tenpow(":
+            return 10.0 ** v
+        raise CalcError("알 수 없는 함수")
