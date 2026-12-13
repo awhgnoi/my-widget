@@ -58,13 +58,19 @@ class AirPodsPopup(ChimePopup):
         self._clock.stop()
         super().hideEvent(e)
 
-    def show_reading(self, reading, name, screen, scale, hold_sec=6.0, anim_ms=350, place="top_center", size_pct=100,
-                     bg="", fg="", opacity=94, exit_mode="fade", fade_ms=600, animate=True, spin="once"):
+    def _arrived(self):
+        was = self.state
+        super()._arrived()
+        if was == "in":
+            self._t0 = time.monotonic()                              # 사진이 올라오고 링이 차오르는 움직임은 알림이 자리에 도착한 뒤부터 시작해요
+
+    def show_reading(self, reading, name, screen, scale, hold_sec=6.0, anim_ms=350, size_pct=100,
+                     bg="", fg="", opacity=94, fade_ms=600, animate=True, spin="once", anchor=None, shake=True):
         self.reading = dict(reading)
         self.spin = spin if spin in ("once", "loop", "none") else "once"
         self.animate = bool(animate)
         self._t0 = time.monotonic()
-        self.show_at(datetime.now(), screen, scale, hold_sec, anim_ms, False, place, size_pct, name or "AirPods", bg, fg, opacity, exit_mode, fade_ms)
+        self.show_at(datetime.now(), screen, scale, hold_sec, anim_ms, False, size_pct, name or "AirPods", bg, fg, opacity, fade_ms, anchor, shake)
         if self.animate:
             self._clock.start()
         else:

@@ -3,48 +3,17 @@
 import time
 
 from anim import Anim
-from PySide6.QtCore import Property, QEasingCurve, QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtCore import Property, QEasingCurve, QRect, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 import layout_store as LS
 from geometry import cell_rect, rounded_region
+from glass import frost_grain, paint_shadow, paint_slab as _paint_slab           # noqa: F401  (다른 파일이 setwindow 에서 가져다 쓰는 이름도 그대로 둬요)
 from theme import T
 from vbase import Card, draw_chevron, draw_text, text_w
 
 SET_LABEL = {"simple": "간편", "full": "전체"}
-_GRAIN = {}
-
-
-def frost_grain():
-    """뿌연 유리 느낌을 내는 아주 옅은 잔무늬 (한 번 만들어 두고 다시 써요)."""
-    key = T.dark
-    if key not in _GRAIN:
-        import random
-        rnd = random.Random(7)
-        img = QImage(96, 96, QImage.Format_ARGB32)
-        for y in range(96):
-            for x in range(96):
-                a = rnd.randint(0, 20 if T.dark else 12)
-                img.setPixelColor(x, y, QColor(255, 255, 255, a) if T.dark else QColor(110, 100, 90, a))
-        _GRAIN[key] = QPixmap.fromImage(img)
-    return _GRAIN[key]
-
-
-def paint_shadow(p, rect, radius, spread, strength, dy=0.0):
-    """겹겹이 번지는 부드러운 그림자. 바깥쪽으로 갈수록 빠르게 옅어져요."""
-    if spread < 2 or strength <= 0:
-        return
-    n = 10
-    p.save()
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(0, 0, 0))
-    for i in range(n, 0, -1):                                   # 바깥 층부터 안쪽으로
-        w = (1 - (i - 1) / n) ** 2 - (1 - i / n) ** 2           # 바깥으로 갈수록 (1-u)^2 로 줄어드는 몫
-        p.setOpacity(max(0.0, min(1.0, strength * w)))
-        g = spread * i / n
-        p.drawRoundedRect(QRectF(rect).adjusted(-g, -g + dy, g, g + dy), radius + g, radius + g)
-    p.restore()
 
 
 class SetWindow(QWidget):
@@ -219,30 +188,8 @@ class SetWindow(QWidget):
         self.update()
 
     def paint_slab(self, p, rect, rad):
-        """두께감이 있는 판 유리: 위쪽 빛 번짐, 모서리 하이라이트(위·왼쪽이 밝고 아래·오른쪽이 어두움), 안쪽 두께 선."""
-        r = QRectF(rect).adjusted(0.6, 0.6, -0.6, -0.6)
-        path = QPainterPath()
-        path.addRoundedRect(r, rad, rad)
-        sheen = QLinearGradient(r.topLeft(), QPointF(r.left() + r.width() * 0.35, r.bottom()))
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 46 if T.dark else 120))
-        sheen.setColorAt(0.28, QColor(255, 255, 255, 12 if T.dark else 36))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillPath(path, sheen)
-        edge = QLinearGradient(r.topLeft(), r.bottomRight())                  # 바깥 테두리: 빛 받는 쪽이 밝아요
-        edge.setColorAt(0.0, QColor(255, 255, 255, 190 if T.dark else 255))
-        edge.setColorAt(0.5, QColor(255, 255, 255, 60 if T.dark else 150))
-        edge.setColorAt(1.0, QColor(255, 255, 255, 120 if T.dark else 200))
-        p.setPen(QPen(QBrush(edge), 1.6))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(path)
-        ri = r.adjusted(2.2, 2.2, -2.2, -2.2)                                  # 안쪽 선: 유리 두께의 단면
-        inner = QPainterPath()
-        inner.addRoundedRect(ri, max(2.0, rad - 2.2), max(2.0, rad - 2.2))
-        ig = QLinearGradient(ri.topLeft(), ri.bottomRight())
-        ig.setColorAt(0.0, QColor(255, 255, 255, 30 if T.dark else 70))
-        ig.setColorAt(1.0, QColor(0, 0, 0, 38 if T.dark else 22))
-        p.setPen(QPen(QBrush(ig), 1.0))
-        p.drawPath(inner)
+        """두께감이 있는 판 유리 (그리는 법은 glass.py 에 있어요: 독·팝업도 같은 것을 써요)."""
+        _paint_slab(p, rect, rad)
 
     def paintEvent(self, _):
         key = (self.width(), self.height(), self.devicePixelRatioF(), T.dark, T.accent.rgba(), self.pill_hot)   # 테마 색은 (다크 여부, 강조색)으로 정해져요

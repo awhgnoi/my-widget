@@ -7,7 +7,8 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, QVariantA
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QTextBlockFormat, QTextCursor, QTextOption
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
-from setwindow import paint_shadow
+import glass as GL
+from glass import paint_shadow
 from theme import T
 from vbase import font, with_alpha
 from datetime import datetime, timedelta
@@ -54,7 +55,8 @@ class TodoPopup(QWidget):
         self.k = ctl.geo.scale
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.sh = max(10, round(22 * self.k))
+        self.sh = max(12, round(GL.SHADOW_SPREAD * self.k))
+        self.pop = place in ("above", "below")                 # 독 타일에서 열릴 때: 카드에서 커지는 대신 계산기처럼 제자리에서 살짝 커지며 나타나요
         scr = ctl.geo.screen.availableGeometry()
         ar = QRect(anchor_rect)
         k = self.k
@@ -69,6 +71,9 @@ class TodoPopup(QWidget):
             by = max(scr.top() + 8, min(ar.bottom() + round(14 * k), scr.bottom() - 8 - bh))
         self.end = QRect(bx, by, bw, bh)                       # 열린 모습 (화면 좌표)
         self.start = ar                                        # 처음 모습 = 카드 자리
+        if self.pop:                                           # 독 타일은 창 바깥(독 위)에 있어서 거기서 커지면 잘려 보여요 → 독 쪽 가장자리를 붙들고 90% 에서 시작
+            sw, shh = round(bw * 0.9), round(bh * 0.9)
+            self.start = QRect(bx + (bw - sw) // 2, by + (bh - shh) if place == "above" else by, sw, shh)
         self.setGeometry(self.end.adjusted(-self.sh, -self.sh, self.sh, self.sh))
         self.t = 0.0
         self.edit = None                                       # (번호 또는 None=새 항목)
@@ -78,6 +83,8 @@ class TodoPopup(QWidget):
         self._was_active = False
         self._born = time.monotonic()
         self.hits, self.rects = [], {}
+        if self.pop:
+            self.setWindowOpacity(0.0)
         self.anim = QVariantAnimation(self)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
         self.anim.valueChanged.connect(self._tick)
@@ -86,7 +93,7 @@ class TodoPopup(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
-        self._run(0.0, 1.0, 230)
+        self._run(0.0, 1.0, 190 if self.pop else 230)
         QTimer.singleShot(1200, self._never_active)
         if add:
             QTimer.singleShot(0, lambda: self.begin_edit(None))
@@ -101,6 +108,8 @@ class TodoPopup(QWidget):
 
     def _tick(self, v):
         self.t = float(v)
+        if self.pop:
+            self.setWindowOpacity(max(0.0, min(1.0, self.t * 2.4)))        # 계산기처럼 서서히 나타나고 사라져요
         self._place_editor()
         self.update()
 
@@ -125,7 +134,7 @@ class TodoPopup(QWidget):
             return
         self.commit()
         self.closing = True
-        self._run(self.t, 0.0, 190)
+        self._run(self.t, 0.0, 150 if self.pop else 190)
 
     # --- 편집 ---
     def begin_edit(self, idx):
@@ -218,18 +227,21 @@ class TodoPopup(QWidget):
         k = self.k
         b = self.box()
         rad = 24 * k
-        paint_shadow(p, b, rad, self.sh, T.shadow / 255.0 * 0.75 * min(1.0, self.t + 0.3), self.sh * 0.22)
         path = QPainterPath()
         path.addRoundedRect(b.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
-        bg = QColor(T.card_bg)
-        bg.setAlphaF(min(1.0, self.ctl.cfg["background_opacity"] + 0.04))
-        p.fillPath(path, bg)
-        hi = QLinearGradient(0, b.top(), 0, b.bottom())
-        hi.setColorAt(0.0, T.card_hi)
-        hi.setColorAt(0.5, with_alpha(T.card_hi, 0))
-        p.fillPath(path, QBrush(hi))
-        p.setPen(QPen(T.border, 1))
-        p.drawPath(path)
+        if self.pop:                                           # 독에서 열린 창: 독·계산기와 같은 유리 판
+            GL.paint_glass(p, b, rad, QRectF(self.rect()), self.sh / (1.0 + GL.SHADOW_DY) - 1.0, GL.panel_color(24))
+        else:
+            paint_shadow(p, b, rad, self.sh, T.shadow / 255.0 * 0.75 * min(1.0, self.t + 0.3), self.sh * 0.22)
+            bg = QColor(T.card_bg)
+            bg.setAlphaF(min(1.0, self.ctl.cfg["background_opacity"] + 0.04))
+            p.fillPath(path, bg)
+            hi = QLinearGradient(0, b.top(), 0, b.bottom())
+            hi.setColorAt(0.0, T.card_hi)
+            hi.setColorAt(0.5, with_alpha(T.card_hi, 0))
+            p.fillPath(path, QBrush(hi))
+            p.setPen(QPen(T.border, 1))
+            p.drawPath(path)
         p.setClipPath(path)
         p.translate(b.x() + 14 * k, b.y() + 12 * k)
         p.scale(k, k)

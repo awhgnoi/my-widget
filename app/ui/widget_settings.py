@@ -6,7 +6,6 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLine
                                QVBoxLayout, QWidget)
 
 import ui_style as UI
-from chime import PLACES
 from nowheel import protect
 from zorder import BackWhenInactive
 
@@ -24,13 +23,12 @@ SCHEMA = {
         ("chime_on", "정각마다 알림", "toggle", True, {"top": "chime.on"}),
         ("chime_times_on", "정해 둔 시각에도 알림", "toggle", True, {"top": "chime.times_on"}),
         ("chime_times", "알림 시각 (한 줄에 하나, 예 12:30)", "lines", [], {"top": "chime.times"}),
-        ("chime_place", "알림 나타나는 위치", "choice", "top_center", {"top": "chime.place", "choices": "places"}),
         ("chime_size", "알림 크기 (%)", "int", 100, {"top": "chime.size_pct", "min": 50, "max": 250}),
         ("chime_hold", "알림 머무는 시간 (초)", "float", 5.0, {"top": "chime.hold_sec", "min": 0.5, "max": 60.0, "step": 0.5}),
         ("chime_bg", "알림 배경 색", "color", "", {"top": "chime.bg_color", "default": "#ffffff"}),
         ("chime_fg", "알림 글자 색", "color", "", {"top": "chime.text_color", "default": "#000000"}),
         ("chime_op", "알림 배경 투명도 (%)", "int", 94, {"top": "chime.bg_opacity", "min": 10, "max": 100}),
-        ("chime_exit", "알림 사라지는 방식", "choice", "fade", {"top": "chime.exit", "choices": "list", "list": [("fade", "서서히 사라지기"), ("slide", "밀려 나가기")]}),
+        ("chime_shake", "알림이 들어온 뒤 떨리기", "toggle", True, {"top": "chime.shake"}),
     ]),
     "weather": ("날씨", [
         ("step_hours", "시간대별 간격", "choice", 2, [(2, "2시간"), (3, "3시간"), (4, "4시간")]),
@@ -77,7 +75,6 @@ SCHEMA = {
         ("ap_on", "에어팟 팝업 사용", "toggle", True, {"top": "airpods.on"}),
         ("ap_anim", "에어팟 움직이는 효과", "toggle", True, {"top": "airpods.anim"}),
         ("ap_spin", "에어팟 회전", "choice", "once", {"top": "airpods.spin", "choices": "list", "list": [("once", "나타날 때 한 바퀴"), ("loop", "계속 천천히 회전"), ("none", "회전 없음")]}),
-        ("ap_place", "에어팟 팝업 위치", "choice", "top_center", {"top": "airpods.place", "choices": "places"}),
         ("ap_hold", "에어팟 팝업 머무는 시간 (초)", "float", 6.0, {"top": "airpods.hold_sec", "min": 1.0, "max": 60.0, "step": 0.5}),
         ("ap_rssi", "에어팟 인식 거리", "choice", -70, {"top": "airpods.min_rssi", "choices": "list", "list": [(-55, "아주 가까이"), (-70, "가까이 (기본)"), (-85, "조금 멀어도")]}),
     ]),
@@ -175,9 +172,7 @@ class WidgetSettingsDialog(BackWhenInactive, QDialog):
                 continue
             if typ == "choice":
                 w = QComboBox()
-                if isinstance(extra, dict) and extra.get("choices") == "places":
-                    extra = list(PLACES)
-                elif isinstance(extra, dict) and extra.get("choices") == "list":
+                if isinstance(extra, dict) and extra.get("choices") == "list":
                     extra = list(extra["list"])
                 for val, text in extra:
                     w.addItem(text, val)

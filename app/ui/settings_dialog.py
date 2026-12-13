@@ -14,7 +14,6 @@ import calendar_sync
 import layout_store as LS
 import ui_style as UI
 from appconfig import DEFAULT_CONFIG, from_raw
-from chime import PLACES
 from common import BASE, load_json
 from settings_apps import AppsTab
 from settings_cals import CalendarsTab
@@ -373,10 +372,6 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.chime_hold.setDecimals(1)
         self.chime_hold.setSuffix(" 초")
         self.chime_hold.setValue(float(ch.get("hold_sec", 5.0)))
-        self.chime_place = QComboBox()
-        for v, t in PLACES:
-            self.chime_place.addItem(t, v)
-        self.chime_place.setCurrentIndex(max(0, self.chime_place.findData(ch.get("place", "top_center"))))
         self.chime_size = QSpinBox()
         self.chime_size.setRange(50, 250)
         self.chime_size.setSingleStep(10)
@@ -435,20 +430,17 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.chime_op.setSingleStep(5)
         self.chime_op.setSuffix(" %")
         self.chime_op.setValue(int(ch.get("bg_opacity", 94)))
-        self.chime_exit = QComboBox()
-        self.chime_exit.addItem("서서히 사라지기 (페이드 아웃)", "fade")
-        self.chime_exit.addItem("들어온 쪽으로 다시 밀려 나가기", "slide")
-        self.chime_exit.setCurrentIndex(max(0, self.chime_exit.findData(ch.get("exit", "fade"))))
+        self.chime_shake = UI.Switch()
+        self.chime_shake.setChecked(bool(ch.get("shake", True)))
         self.chime_fade = QDoubleSpinBox()
         self.chime_fade.setRange(0.1, 5.0)
         self.chime_fade.setSingleStep(0.1)
         self.chime_fade.setDecimals(1)
         self.chime_fade.setSuffix(" 초")
         self.chime_fade.setValue(int(ch.get("fade_ms", 600)) / 1000.0)
-        UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 알림 상자가 나타났다가 정해 둔 시간 뒤에 사라져요.")
+        UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 알림 상자가 화면 오른쪽 끝에서 상태 막대 위로 들어와 한 번 떨린 뒤, 정해 둔 시간이 지나면 서서히 사라져요.")
         UI.row(f6, "정해 둔 시간에도 알림", self.sw_times, "아래 목록에 넣은 시각(예: 12:30)에도 같은 알림을 띄워요.")
         UI.row(f6, "알림 시각 목록", trow, "시각을 고르고 '시간 추가'를 누르세요. 여러 개 넣을 수 있고, 저장하면 적용돼요.")
-        UI.row(f6, "나타나는 위치", self.chime_place, "위쪽은 위에서 내려오고, 아래쪽은 아래에서 올라와요. 위젯이 있는 모니터에 나타나요.")
         UI.row(f6, "크기", self.chime_size, "알림 상자의 크기예요 (위젯 크기에 이 비율을 곱해요). 100%가 기본이에요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
@@ -456,9 +448,9 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f6b = UI.left_form()
         UI.row(f6b, "색", crow, "비워 두면(무지개 원) 테마 색을 써요. 누르면 색을 고르는 창이 열려요.")
         UI.row(f6b, "배경 투명도", self.chime_op, "배경 상자의 불투명도예요. 낮을수록 투명하고 글자는 그대로 또렷해요.")
-        UI.row(f6b, "머무는 시간", self.chime_hold, "들어온 뒤 사라지기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 사라져요.")
-        UI.row(f6b, "사라지는 방식", self.chime_exit, "기본은 제자리에서 서서히 투명해지는 페이드 아웃이에요.")
-        UI.row(f6b, "사라지는 시간", self.chime_fade, "페이드 아웃에 걸리는 시간이에요.")
+        UI.row(f6b, "떨리기", self.chime_shake, "알림이 자리에 들어온 직후 좌우로 짧게 떨려요. 끄면 가만히 멈춰 있어요.")
+        UI.row(f6b, "머무는 시간", self.chime_hold, "떨림이 끝난 뒤 사라지기 전까지 머무는 시간이에요 (0.5초 단위). 알림을 누르면 바로 사라져요.")
+        UI.row(f6b, "사라지는 시간", self.chime_fade, "서서히 투명해지며 사라지는 데 걸리는 시간이에요.")
         fold6.addLayout(f6b)
         lay.addWidget(fold6)
         lay.addWidget(hline())
@@ -468,10 +460,6 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f7 = UI.left_form()
         self.sw_ap = UI.Switch()
         self.sw_ap.setChecked(bool(ap.get("on", True)))
-        self.ap_place = QComboBox()
-        for key, label in PLACES:
-            self.ap_place.addItem(label, key)
-        self.ap_place.setCurrentIndex(max(0, self.ap_place.findData(ap.get("place", "top_center"))))
         self.sw_ap_anim = UI.Switch()
         self.sw_ap_anim.setChecked(bool(ap.get("anim", True)))
         self.ap_spin = QComboBox()
@@ -492,7 +480,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         ap_prev = QPushButton("미리 보기")
         ap_prev.clicked.connect(self.ap_preview)
         UI.row(f7, "에어팟 팝업", self.sw_ap, "에어팟 케이스 뚜껑을 열거나 귀에서 빼면 배터리 팝업을 띄워요. 에어팟이 보내는 블루투스 신호를 읽는 방식이에요.")
-        UI.row(f7, "나타나는 위치", self.ap_place, "색·크기·투명도·사라지는 방식은 위의 '정시 알림' 설정을 따라요.")
+        f7.addRow("", UI.hint("자리·색·크기·투명도·사라지는 시간은 위의 '정시 알림' 설정을 따라요 (상태 막대 위, 오른쪽 맞춤)."))
         f7.addRow("", self.ap_status)
         f7.addRow("", ap_prev)
         lay.addLayout(f7)
@@ -510,8 +498,6 @@ class SettingsDialog(BackWhenInactive, QDialog):
         lay.addWidget(UI.title("마우스를 올리면 나타나는 팝업"))
         hv = c.get("hover", {})
         f8 = UI.left_form()
-        self.sw_hv_clock = UI.Switch()
-        self.sw_hv_clock.setChecked(bool(hv.get("clock", {}).get("on", True)))
         self.sw_hv_bt = UI.Switch()
         self.sw_hv_bt.setChecked(bool(hv.get("bt", {}).get("on", True)))
         self.hv_dwell = QSpinBox()
@@ -523,7 +509,6 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.hv_corner.setRange(4, 60)
         self.hv_corner.setSuffix(" px")
         self.hv_corner.setValue(int(hv.get("corner_px", 14)))
-        UI.row(f8, "화면 위 가운데 → 시계", self.sw_hv_clock, "마우스를 화면 맨 위 가운데에 올리면 시계만 나타나요. 벗어나면 잠시 뒤 사라져요.")
         UI.row(f8, "오른쪽 아래 모서리 → 배터리", self.sw_hv_bt, "마우스를 화면 오른쪽 맨 아래 모서리(작업표시줄 끝)에 올리면 배터리가 팝업으로 나타나요.")
         UI.row(f8, "올리고 기다리는 시간", self.hv_dwell, "스쳐 지나갈 때 잘못 뜨지 않도록 이 시간 동안 머물러야 나타나요.")
         UI.row(f8, "오른쪽 아래 인식 범위", self.hv_corner, "모서리에서 이 크기의 정사각형 안에 마우스가 있으면 반응해요.")
@@ -632,8 +617,6 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f = UI.left_form()
         self.dk_max = self._spin(30, 100, d["max_pct"], 5, " %")
         UI.row(f, "화면 가로에서 차지할 최대 폭", self.dk_max)
-        self.dk_stack = self._spin(1, 4, d["stack_max"])
-        UI.row(f, "같은 프로그램 창을 겹쳐 보일 개수", self.dk_stack)
         fold.addLayout(f)
         lay.addWidget(fold)
 
@@ -724,7 +707,12 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f = UI.left_form()
         self.dk_winkey = UI.Switch()
         self.dk_winkey.setChecked(bool(d["win_search"]))
-        UI.row(f, "윈도우 키를 길게 누르면 검색창", self.dk_winkey, "짧게 눌러도 시작 메뉴는 열리지 않고, Win+E 같은 조합은 그대로예요.")
+        UI.row(f, "윈도우 키를 독에 쓰기", self.dk_winkey, "한 번 누르면 독이 나타나요. 시작 메뉴는 열리지 않고, Win+E 같은 조합은 그대로예요.")
+        self.dk_winopen = QComboBox()
+        for v, t in (("both", "길게 누르기 · 두 번 누르기 둘 다"), ("hold", "길게 누르기만"), ("double", "두 번 누르기만")):
+            self.dk_winopen.addItem(t, v)
+        self.dk_winopen.setCurrentIndex(max(0, self.dk_winopen.findData(d["win_open"])))
+        UI.row(f, "검색창 여는 방법", self.dk_winopen, "윈도우 키를 길게 누르거나 빠르게 두 번 누르면 독 검색창이 열려요.")
         self.dk_widgetkey = UI.Switch()
         self.dk_widgetkey.setChecked(bool(d["widget_key"]))
         UI.row(f, "` 키를 길게 누르면 위젯 열기·닫기", self.dk_widgetkey)
@@ -738,6 +726,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f = UI.left_form()
         self.dk_winhold = self._spin(150, 3000, d["win_hold_ms"], 50, " ms")
         UI.row(f, "윈도우 키 길게 누르는 시간", self.dk_winhold)
+        self.dk_windbl = self._spin(150, 1000, d["win_double_ms"], 50, " ms")
+        UI.row(f, "윈도우 키 두 번 누르는 간격", self.dk_windbl, "첫 번째와 두 번째 누름 사이가 이 시간 안이면 두 번 누른 것으로 쳐요.")
         self.dk_bthold = self._spin(150, 3000, d["bt_hold_ms"], 50, " ms")
         UI.row(f, "` 키 길게 누르는 시간", self.dk_bthold)
         self.dk_sdx = self._spin(-6000, 6000, d["search_dx"], 10, " px")
@@ -759,7 +749,15 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(f, "독이 내려가도 계속 보이기", self.dk_st_always)
         self.dk_st_tray = UI.Switch()
         self.dk_st_tray.setChecked(bool(d["status_tray"]))
-        UI.row(f, "트레이(^) 단추", self.dk_st_tray, "누르면 윈도우의 '숨겨진 아이콘' 창을 열어요.")
+        UI.row(f, "트레이(^) 단추", self.dk_st_tray, "누르면 윈도우의 '숨겨진 아이콘' 창이 ^ 단추 위에 열려요.")
+        self.dk_mq = UI.Switch()
+        self.dk_mq.setChecked(bool(d["music_marquee"]))
+        UI.row(f, "음악 창의 긴 제목 흐르기", self.dk_mq, "소리 칸을 눌러 여는 음악 창에서, 칸보다 긴 제목·가수 이름이 옆으로 흘러요.")
+        self.dk_mqs = QComboBox()
+        for v, t in (("slow", "느리게"), ("normal", "보통"), ("fast", "빠르게")):
+            self.dk_mqs.addItem(t, v)
+        self.dk_mqs.setCurrentIndex(max(0, self.dk_mqs.findData(d["music_marquee_speed"])))
+        UI.row(f, "흐르는 속도", self.dk_mqs)
         self.dk_st_h = QComboBox()
         for v, t in (("right", "오른쪽 모서리"), ("left", "왼쪽 모서리")):
             self.dk_st_h.addItem(t, v)
@@ -788,16 +786,16 @@ class SettingsDialog(BackWhenInactive, QDialog):
 
     def dock_conf(self):
         mode = self.dk_mode.currentData()
-        return {"on": self.dk_on.isChecked(), "size_pct": self.dk_size.value(), "max_pct": self.dk_max.value(), "stack_max": self.dk_stack.value(),
+        return {"on": self.dk_on.isChecked(), "size_pct": self.dk_size.value(), "max_pct": self.dk_max.value(),
                 "hide_mode": mode, "autohide": mode == "always", "hide_sec": round(self.dk_hide.value(), 1),
                 "wake_ms": self.dk_wake_ms.value(), "wake_w": self.dk_wake_w.value(), "wake_h": self.dk_wake_h.value(),
                 "show_ms": self.dk_show_ms.value(), "hide_ms": self.dk_hide_ms.value(),
                 "bottom_gap": self.dk_gap.value(), "offset_x": self.dk_offx.value(), "v_anchor": self.dk_va.currentData(), "h_anchor": self.dk_ha.currentData(),
                 "drawer_dir": self.dk_dir.currentData(), "drag_move": self.dk_drag.isChecked(), "clock_pct": self.dk_clock.value(), "icon_shadow": self.dk_shadow.value(),
-                "win_hold_ms": self.dk_winhold.value(), "bt_hold_ms": self.dk_bthold.value(), "search_pos": self.dk_spos.currentData(),
+                "win_hold_ms": self.dk_winhold.value(), "win_double_ms": self.dk_windbl.value(), "win_open": self.dk_winopen.currentData(), "bt_hold_ms": self.dk_bthold.value(), "search_pos": self.dk_spos.currentData(),
                 "search_dx": self.dk_sdx.value(), "search_dy": self.dk_sdy.value(), "hide_tiled": self.dk_tiled.isChecked(), "uncover_ms": self.dk_uncover.value(),
                 "status_h": self.dk_st_h.currentData(), "status_v": self.dk_st_v.currentData(), "status_always": self.dk_st_always.isChecked(),
-                "status_tray": self.dk_st_tray.isChecked(),
+                "status_tray": self.dk_st_tray.isChecked(), "music_marquee": self.dk_mq.isChecked(), "music_marquee_speed": self.dk_mqs.currentData(),
                 "hide_taskbar": self.dk_hidetb.isChecked(), "win_search": self.dk_winkey.isChecked(), "widget_key": self.dk_widgetkey.isChecked(),
                 "drawer_handle": self.dk_handle.currentData(), "preview_ms": self.dk_prev.value(), "preview_minimized": self.dk_prevmin.isChecked(),
                 "downloads": self.dk_dl.value(), "status_bar": self.dk_status.isChecked(),
@@ -992,13 +990,13 @@ class SettingsDialog(BackWhenInactive, QDialog):
     def hv_conf(self):
         base = self.ctl.cfg.get("hover") or DEFAULT_CONFIG["hover"]
         out = copy.deepcopy(base)
-        out.setdefault("clock", {})["on"] = self.sw_hv_clock.isChecked()
+        out.pop("clock", None)
         out.setdefault("bt", {})["on"] = self.sw_hv_bt.isChecked()
         out["dwell_ms"], out["corner_px"] = self.hv_dwell.value(), self.hv_corner.value()
         return out
 
     def ap_conf(self):
-        return {"on": self.sw_ap.isChecked(), "place": self.ap_place.currentData(), "hold_sec": round(self.ap_hold.value(), 1),
+        return {"on": self.sw_ap.isChecked(), "hold_sec": round(self.ap_hold.value(), 1),
                 "min_rssi": int(self.ap_rssi.currentData()), "anim": self.sw_ap_anim.isChecked(), "spin": self.ap_spin.currentData()}
 
     def ap_preview(self):
@@ -1020,11 +1018,11 @@ class SettingsDialog(BackWhenInactive, QDialog):
 
     def chime_conf(self):
         """설정창에 지금 입력된 알림 설정 (저장 전이어도 '미리 보기'에 쓰려고 따로 모아요)."""
-        return {"on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1), "place": self.chime_place.currentData(),
-                "size_pct": self.chime_size.value(), "times_on": self.sw_times.isChecked(),
+        return {"on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1),
+                "size_pct": self.chime_size.value(), "shake": self.chime_shake.isChecked(), "times_on": self.sw_times.isChecked(),
                 "times": [self.chime_list.item(i).text() for i in range(self.chime_list.count())],
                 "bg_color": self.chime_bg.value(), "text_color": self.chime_fg.value(), "bg_opacity": self.chime_op.value(),
-                "exit": self.chime_exit.currentData(), "fade_ms": round(self.chime_fade.value() * 1000)}
+                "fade_ms": round(self.chime_fade.value() * 1000)}
 
     def collect(self):
         c = copy.deepcopy(self.ctl.cfg)          # 위젯별 설정창에서 바꾼 값을 덮어쓰지 않게 가장 최근 설정에서 시작해요

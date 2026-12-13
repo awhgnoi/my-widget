@@ -1,7 +1,6 @@
-"""마우스를 화면 가장자리의 정해진 곳에 올렸을 때만 나타나는 작은 위젯 창.
- - 화면 위쪽 가운데(가로 50% 구간): 시계만
- - 화면 오른쪽 아래 모서리: 배터리만
-평소에는 숨어 있고, 마우스가 벗어나면 잠시 뒤 사라져요. 안의 내용은 위젯의 박스(Card)를 그대로 써요."""
+"""마우스를 화면 오른쪽 아래 모서리에 올렸을 때만 나타나는 작은 위젯 창 (배터리).
+평소에는 숨어 있고, 마우스가 벗어나면 잠시 뒤 사라져요. 안의 내용은 위젯의 박스(Card)를 그대로 써요.
+(화면 위쪽 가운데에서 나오던 시계는 독이 올라오는 자리와 겹쳐 서로 번갈아 뜨는 문제가 있어서 없앴어요.)"""
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt
 from PySide6.QtWidgets import QWidget
 
@@ -9,7 +8,7 @@ from setwindow import paint_shadow
 from theme import T
 
 # 이름: (위젯 종류, 마우스를 올릴 곳)
-SPOTS = {"clock": ("clock", "top_center"), "bt": ("bt", "bottom_right")}
+SPOTS = {"bt": ("bt", "bottom_right")}
 
 
 class HoverPopup(QWidget):
@@ -43,14 +42,10 @@ class HoverPopup(QWidget):
     # --- 위치 ---
     def place(self):
         scr = self.ctl.geo.screen
-        sg, ag = scr.geometry(), scr.availableGeometry()
+        ag = scr.availableGeometry()
         m = max(6, round(10 * self.ctl.geo.scale))
-        if self.spot == "top_center":
-            x = sg.center().x() - self.cw // 2
-            y = ag.top() + m
-        else:                                                                    # 오른쪽 아래: 작업표시줄 위에 붙여요
-            x = ag.right() + 1 - m - self.cw
-            y = ag.bottom() + 1 - m - self.ch
+        x = ag.right() + 1 - m - self.cw                                         # 오른쪽 아래: 작업표시줄 위에 붙여요
+        y = ag.bottom() + 1 - m - self.ch
         self.move(x - self.sh, y - self.sh)
 
     def box_rect(self):
@@ -61,9 +56,6 @@ class HoverPopup(QWidget):
         """마우스를 올릴 곳 (화면 좌표)."""
         sg = self.ctl.geo.screen.geometry()
         k = self.ctl.geo.scale
-        if self.spot == "top_center":
-            zw = round(sg.width() * 0.5)                                       # 화면 가로의 가운데 50%
-            return QRect(sg.center().x() - zw // 2, sg.top(), zw, max(3, round(4 * k)))
         c = max(4, round(float(self.ctl.cfg.get("hover", {}).get("corner_px", 14)) * k))
         return QRect(sg.right() + 1 - c, sg.bottom() + 1 - c, c, c)
 
