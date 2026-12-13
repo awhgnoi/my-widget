@@ -495,7 +495,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
             d["hide_mode"] = "always"
         w = QWidget()
         lay = QVBoxLayout(w)
-        note = QLabel("독 = 화면 아래 가운데의 앱 막대예요. 값을 바꾸면 바로 반영돼요.")
+        note = QLabel("독 = 앱 막대예요. 값을 바꾸면 바로 반영돼요. 독 판의 빈 곳(또는 Ctrl+아무 곳)을 끌면 원하는 자리로 옮길 수 있고, 상태 막대는 끌어서 옮겨요.")
         note.setProperty("hint", True)
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -521,6 +521,9 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.dk_mode.addItem("항상 보여요 (내려가지 않아요)", "never")
         self.dk_mode.setCurrentIndex(max(0, self.dk_mode.findData(d["hide_mode"])))
         f.addRow("숨김 방식", self.dk_mode)
+        self.dk_tiled = UI.Switch()
+        self.dk_tiled.setChecked(bool(d["hide_tiled"]))
+        UI.row(f, "창을 나란히 붙여 화면을 채워도 내려가기", self.dk_tiled, "창 두 개를 좌우로 붙여 화면이 가득 차면 '꽉 채움'으로 봐요. 덮인 비율이 widget.log 에 남아요.")
         self.dk_hide = QDoubleSpinBox()
         self.dk_hide.setRange(0.5, 30.0)
         self.dk_hide.setSingleStep(0.5)
@@ -541,10 +544,36 @@ class SettingsDialog(BackWhenInactive, QDialog):
 
         lay.addWidget(UI.title("위치"))
         f = UI.left_form()
-        self.dk_gap = self._spin(0, 120, d["bottom_gap"], 1, " px")
-        UI.row(f, "화면 아래 여백", self.dk_gap, "작을수록 화면 아래쪽에 붙어요.")
-        self.dk_offx = self._spin(-2000, 2000, d["offset_x"], 10, " px")
-        UI.row(f, "가로 옮기기", self.dk_offx, "음수는 왼쪽, 양수는 오른쪽이에요.")
+        self.dk_va = QComboBox()
+        for v, t in (("bottom", "화면 아래"), ("top", "화면 위"), ("center", "화면 세로 가운데")):
+            self.dk_va.addItem(t, v)
+        self.dk_va.setCurrentIndex(max(0, self.dk_va.findData(d["v_anchor"])))
+        UI.row(f, "세로 기준", self.dk_va, "위쪽에 두면 아이콘은 아래로 커지고, 서랍·미리보기도 아래로 열려요.")
+        self.dk_gap = self._spin(-600, 6000, d["bottom_gap"], 5, " px")
+        UI.row(f, "기준에서 떨어진 거리", self.dk_gap, "제한 없이 띄울 수 있어요. 세로 가운데 기준에서는 아래로 +, 위로 -예요.")
+        self.dk_ha = QComboBox()
+        for v, t in (("center", "가운데"), ("left", "왼쪽 끝"), ("right", "오른쪽 끝")):
+            self.dk_ha.addItem(t, v)
+        self.dk_ha.setCurrentIndex(max(0, self.dk_ha.findData(d["h_anchor"])))
+        UI.row(f, "가로 기준", self.dk_ha)
+        self.dk_offx = self._spin(-6000, 6000, d["offset_x"], 10, " px")
+        UI.row(f, "가로 옮기기", self.dk_offx, "가운데 기준: 음수=왼쪽, 양수=오른쪽. 왼쪽·오른쪽 기준: 그 끝에서 안쪽으로 떨어진 거리예요.")
+        self.dk_dir = QComboBox()
+        for v, t in (("auto", "자동 (독이 위쪽이면 아래로, 아래쪽이면 위로)"), ("up", "항상 위로"), ("down", "항상 아래로")):
+            self.dk_dir.addItem(t, v)
+        self.dk_dir.setCurrentIndex(max(0, self.dk_dir.findData(d["drawer_dir"])))
+        UI.row(f, "서랍·미리보기가 열리는 방향", self.dk_dir)
+        self.dk_drag = UI.Switch()
+        self.dk_drag.setChecked(bool(d["drag_move"]))
+        UI.row(f, "독을 끌어서 옮기기", self.dk_drag, "판의 빈 곳이나 Ctrl 을 누른 채 아무 곳을 끌어요. 놓은 자리가 위 값으로 저장돼요.")
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("모양"))
+        f = UI.left_form()
+        self.dk_clock = self._spin(60, 250, d["clock_pct"], 5, " %")
+        UI.row(f, "시계 글자 크기", self.dk_clock, "시간 글자의 크기예요. 기본 130%.")
+        self.dk_shadow = self._spin(0, 100, d["icon_shadow"], 5, " %")
+        UI.row(f, "아이콘 그림자", self.dk_shadow, "0이면 그림자가 없어요.")
         lay.addLayout(f)
 
         lay.addWidget(UI.title("키·작업 표시줄"))
@@ -558,6 +587,19 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.dk_widgetkey = UI.Switch()
         self.dk_widgetkey.setChecked(bool(d["widget_key"]))
         UI.row(f, "` 키를 길게 누르면 위젯 열기·닫기", self.dk_widgetkey)
+        self.dk_winhold = self._spin(150, 3000, d["win_hold_ms"], 50, " ms")
+        UI.row(f, "윈도우 키 길게 누르는 시간", self.dk_winhold)
+        self.dk_bthold = self._spin(150, 3000, d["bt_hold_ms"], 50, " ms")
+        UI.row(f, "` 키 길게 누르는 시간", self.dk_bthold)
+        self.dk_spos = QComboBox()
+        for v, t in (("dock", "독 옆"), ("center", "화면 위쪽 가운데 (30% 높이)"), ("top", "화면 맨 위쪽")):
+            self.dk_spos.addItem(t, v)
+        self.dk_spos.setCurrentIndex(max(0, self.dk_spos.findData(d["search_pos"])))
+        UI.row(f, "검색창 위치", self.dk_spos)
+        self.dk_sdx = self._spin(-6000, 6000, d["search_dx"], 10, " px")
+        UI.row(f, "검색창 가로 옮기기", self.dk_sdx, "음수는 왼쪽, 양수는 오른쪽이에요.")
+        self.dk_sdy = self._spin(-6000, 6000, d["search_dy"], 10, " px")
+        UI.row(f, "검색창 세로 옮기기", self.dk_sdy, "음수는 위쪽, 양수는 아래쪽이에요.")
         lay.addLayout(f)
 
         lay.addWidget(UI.title("손잡이·서랍·미리보기"))
@@ -577,7 +619,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f.addRow("다운로드 최근 파일 개수", self.dk_dl)
         lay.addLayout(f)
 
-        lay.addWidget(UI.title("오른쪽 아래 상태 막대 (날씨·배터리·소리)"))
+        lay.addWidget(UI.title("상태 막대 (날씨·배터리·소리·트레이)"))
         f = UI.left_form()
         self.dk_status = UI.Switch()
         self.dk_status.setChecked(bool(d["status_bar"]))
@@ -586,11 +628,28 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(f, "칸 사이 간격", self.dk_st_gap)
         self.dk_st_pad = self._spin(0, 30, d["status_pad"], 1, " px")
         UI.row(f, "막대 안쪽 여백", self.dk_st_pad)
-        self.dk_st_right = self._spin(-1, 1000, d["status_right"], 5, " px", "자동")
-        UI.row(f, "화면 오른쪽에서 떨어진 거리", self.dk_st_right, "자동 = 위젯의 오른쪽 끝에 맞춰요.")
-        self.dk_st_bottom = self._spin(-1, 1000, d["status_bottom"], 5, " px", "자동")
-        UI.row(f, "화면 아래에서 떨어진 거리", self.dk_st_bottom, "자동 = 독 판의 세로 가운데에 맞춰요.")
+        self.dk_st_h = QComboBox()
+        for v, t in (("right", "오른쪽 모서리"), ("left", "왼쪽 모서리")):
+            self.dk_st_h.addItem(t, v)
+        self.dk_st_h.setCurrentIndex(max(0, self.dk_st_h.findData(d["status_h"])))
+        UI.row(f, "가로 기준", self.dk_st_h)
+        self.dk_st_right = self._spin(-1, 6000, d["status_right"], 5, " px", "자동")
+        UI.row(f, "기준 모서리에서 가로로 떨어진 거리", self.dk_st_right, "자동 = (오른쪽 기준) 위젯의 오른쪽 끝에 맞춰요.")
+        self.dk_st_v = QComboBox()
+        for v, t in (("bottom", "화면 아래"), ("top", "화면 위")):
+            self.dk_st_v.addItem(t, v)
+        self.dk_st_v.setCurrentIndex(max(0, self.dk_st_v.findData(d["status_v"])))
+        UI.row(f, "세로 기준", self.dk_st_v)
+        self.dk_st_bottom = self._spin(-1, 6000, d["status_bottom"], 5, " px", "자동")
+        UI.row(f, "기준에서 세로로 떨어진 거리", self.dk_st_bottom, "자동 = 독이 아래쪽일 때 독 판의 세로 가운데에 맞춰요. 숫자를 넣으면 독과 따로 움직여요.")
+        self.dk_st_always = UI.Switch()
+        self.dk_st_always.setChecked(bool(d["status_always"]))
+        UI.row(f, "독이 내려가도 상태 막대는 계속 보이기", self.dk_st_always)
+        self.dk_st_tray = UI.Switch()
+        self.dk_st_tray.setChecked(bool(d["status_tray"]))
+        UI.row(f, "트레이(^) 단추", self.dk_st_tray, "누르면 윈도우의 '숨겨진 아이콘' 창을 열어요 (Win+B → Enter). 안 열리면 끄세요.")
         lay.addLayout(f)
+        lay.addWidget(UI.hint("소리 칸: 오른쪽 클릭 = 볼륨 창, 왼쪽 클릭 = 음악 조절 창, 휠 = 5%씩. 상태 막대는 드래그로 옮겨요. 정시 알림(위에서 내려오는 시계)은 시계 칸을 오른쪽 클릭해 끄고 켤 수 있어요."))
         lay.addStretch(1)
         return w
 
@@ -600,7 +659,12 @@ class SettingsDialog(BackWhenInactive, QDialog):
                 "hide_mode": mode, "autohide": mode == "always", "hide_sec": round(self.dk_hide.value(), 1),
                 "wake_ms": self.dk_wake_ms.value(), "wake_w": self.dk_wake_w.value(), "wake_h": self.dk_wake_h.value(),
                 "show_ms": self.dk_show_ms.value(), "hide_ms": self.dk_hide_ms.value(),
-                "bottom_gap": self.dk_gap.value(), "offset_x": self.dk_offx.value(),
+                "bottom_gap": self.dk_gap.value(), "offset_x": self.dk_offx.value(), "v_anchor": self.dk_va.currentData(), "h_anchor": self.dk_ha.currentData(),
+                "drawer_dir": self.dk_dir.currentData(), "drag_move": self.dk_drag.isChecked(), "clock_pct": self.dk_clock.value(), "icon_shadow": self.dk_shadow.value(),
+                "win_hold_ms": self.dk_winhold.value(), "bt_hold_ms": self.dk_bthold.value(), "search_pos": self.dk_spos.currentData(),
+                "search_dx": self.dk_sdx.value(), "search_dy": self.dk_sdy.value(), "hide_tiled": self.dk_tiled.isChecked(),
+                "status_h": self.dk_st_h.currentData(), "status_v": self.dk_st_v.currentData(), "status_always": self.dk_st_always.isChecked(),
+                "status_tray": self.dk_st_tray.isChecked(),
                 "hide_taskbar": self.dk_hidetb.isChecked(), "win_search": self.dk_winkey.isChecked(), "widget_key": self.dk_widgetkey.isChecked(),
                 "drawer_handle": self.dk_handle.currentData(), "preview_ms": self.dk_prev.value(), "preview_minimized": self.dk_prevmin.isChecked(),
                 "downloads": self.dk_dl.value(), "status_bar": self.dk_status.isChecked(),
