@@ -188,7 +188,7 @@ class DockView(QWidget):
         ue = self.ue
         if self.hover and self.hover[0] == "icon" and self.icon_rect(self.hover[1]).contains(pos):
             return self.hover                                           # 판 위로 튀어나온 확대 아이콘 (손잡이와 겹치면 아이콘이 먼저)
-        if self.tab_rect().adjusted(-4 * ue, -3 * ue, 4 * ue, 3 * ue).contains(pos):
+        if getattr(self, "tab_mode", "show") != "off" and self.tab_rect().adjusted(-4 * ue, -3 * ue, 4 * ue, 3 * ue).contains(pos):
             return ("tab", None)
         pr = self.pill_rect()
         if not (pr.top() - 4 * ue <= pos.y() <= pr.bottom()):
@@ -229,6 +229,7 @@ class DockView(QWidget):
             p.fillRect(QRectF(x0 + sx, icon_bottom - 4 * ue - 46 * ue, max(1.0, ue), 46 * ue), P["sep"])
         for name in TILE_KEYS:                                         # 타일
             self._tile(p, P, name, self.tile_rect(name))
+        self._tab(p, P)                                                # 손잡이는 아이콘 뒤에 (확대된 아이콘이 손잡이를 덮고, 겹치면 손잡이는 흐려져요)
         hov_key = self.hover[1] if self.hover and self.hover[0] == "icon" else None
         for it in self.items:
             if it["key"] != hov_key:
@@ -236,7 +237,6 @@ class DockView(QWidget):
         for it in self.items:                                          # 확대된 아이콘은 맨 위에
             if it["key"] == hov_key:
                 self._icon(p, P, it, L, x0, icon_bottom)
-        self._tab(p, P)
         p.end()
 
     def _icon(self, p, P, it, L, x0, icon_bottom):
@@ -340,7 +340,33 @@ class DockView(QWidget):
         for dy in (-6.2, 6.2):
             p.drawEllipse(QPointF(c.x(), c.y() + dy * ue), 1.8 * ue, 1.8 * ue)
 
+    def tab_opacity(self):
+        """손잡이가 얼마나 보이는가 (0~1): off=안 보임 · hover=손잡이 자리에 마우스가 있거나 서랍을 쓰는 중일 때만 · show=늘 보이되 확대된 아이콘이 겹치면 흐리게."""
+        mode = getattr(self, "tab_mode", "show")
+        if mode == "off":
+            return 0.0
+        ctl = self.ctl
+        using = self.hover == ("tab", None) or getattr(ctl, "drawer_open", False) or bool(getattr(ctl, "drag", None))
+        if mode == "hover" and not using:
+            return 0.0
+        if not using and self.hover and self.hover[0] == "icon":
+            try:
+                if self.icon_rect(self.hover[1]).intersects(self.tab_rect()):
+                    return 0.25
+            except Exception:                                       # noqa: BLE001
+                pass
+        return 1.0
+
     def _tab(self, p, P):
+        a = self.tab_opacity()
+        if a <= 0.0:
+            return
+        p.save()
+        p.setOpacity(a)
+        self._tab_shape(p, P)
+        p.restore()
+
+    def _tab_shape(self, p, P):
         ue = self.ue
         r = self.tab_rect()
         hot = self.hover == ("tab", None)

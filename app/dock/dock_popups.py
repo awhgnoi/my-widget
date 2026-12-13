@@ -11,7 +11,7 @@ import dock_model as M
 from dock_view import palette
 from setwindow import paint_shadow
 from theme import T
-from vbase import draw_text, draw_weather_icon, font
+from vbase import draw_text, draw_weather_icon, font, text_w
 
 
 class GlassPopup(QWidget):
@@ -258,6 +258,9 @@ class PreviewPanel(GlassPopup):
                 clip.addRoundedRect(box, 5 * ue, 5 * ue)
                 p.setClipPath(clip)
                 p.drawPixmap(QRectF(box.center().x() - dw / 2, box.center().y() - dh / 2, dw, dh), pm, QRectF(pm.rect()))
+                if w.get("minimized"):                                 # 최소화된 창: 마지막으로 본 모습을 어둡게 + 표시
+                    p.fillRect(box, QColor(0, 0, 0, 80))
+                    draw_text(p, box.adjusted(0, 0, 0, -4 * ue), "최소화됨", 10.5 * ue, QColor("white"), True, Qt.AlignHCenter | Qt.AlignBottom)
                 p.restore()
             else:
                 draw_text(p, tr, "최소화됨" if w.get("minimized") else "미리보기 없음", 10.5 * ue, P["sub"], False, Qt.AlignCenter)
@@ -1051,7 +1054,8 @@ class VolumePopup(GlassPopup):
 class StatusBar(GlassPopup):
     """화면 오른쪽 아래의 작은 막대: 날씨(현재 기온), 장치 배터리(가장 낮은 값), 소리. 작업 표시줄을 숨기면 사라지는 날씨·볼륨·배터리 표시를 대신해요.
     소리 칸: 누르면 마스터 볼륨 창이 열리고(음소거 켜기/끄기·음량 조절), 마우스 휠로 5%씩 조절. 배터리 자세한 내용은 오른쪽 아래 모서리에 마우스를 올리면 뜨는 배터리 팝업을 써요."""
-    H, TILE_W, PAD, GAP = 40.0, 84.0, 8.0, 4.0
+    H, PAD, GAP = 40.0, 8.0, 2.0
+    ICON_W, MIN_W = 38.0, 54.0                                     # 아이콘 칸 너비, 칸 최소 너비 (단위)
 
     def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None):
         super().__init__(ctl)
@@ -1060,25 +1064,56 @@ class StatusBar(GlassPopup):
         self.batt, self.vol, self.muted = None, -1, False          # 배터리 % (없으면 None), 음량 % (모르면 -1), 음소거
         self.wx = None                                             # 날씨 (기온, 상태) — 아직 못 받았으면 None
         self.radius = 16 * self.ue
+        self.tws = [self.MIN_W, self.MIN_W, self.MIN_W]
         self.relayout()
+
+    def labels(self):
+        """칸마다 지금 보이는 글자 (칸 너비를 글자 길이에 맞추려고)."""
+        return ["날씨 --" if self.wx is None else f"{self.wx[0]}°",
+                "--" if self.batt is None else f"{self.batt}%",
+                "--" if self.vol < 0 else ("음소거" if self.muted else f"{self.vol}%")]
+
+    def _calc_widths(self):
+        ue = self.ue
+        px = round(14 * ue)
+        return [max(self.MIN_W, self.ICON_W + text_w(t, px) / max(ue, 0.01) + 6) for t in self.labels()]
 
     def relayout(self):
         ue = self.ue
         self.radius = 16 * ue
-        self.resize_content((self.PAD * 2 + self.TILE_W * 3 + self.GAP * 2) * ue, self.H * ue)
+        self.tws = self._calc_widths()
+        self.resize_content((self.PAD * 2 + sum(self.tws) + self.GAP * 2) * ue, self.H * ue)
+
+    def set_spacing(self, gap, pad):
+        gap, pad = float(gap), float(pad)
+        if (gap, pad) != (self.GAP, self.PAD):
+            self.GAP, self.PAD = gap, pad
+            self.relayout()
+            self.update()
+
+    def _refit(self):
+        if [round(a, 1) for a in self._calc_widths()] != [round(a, 1) for a in self.tws]:
+            self.relayout()
+            try:
+                self.ctl.place_status()
+            except Exception:                                      # noqa: BLE001
+                pass
 
     def tile(self, i):
         ue = self.ue
-        return QRectF(self.sh + (self.PAD + i * (self.TILE_W + self.GAP)) * ue, self.sh + 4 * ue, self.TILE_W * ue, (self.H - 8) * ue)
+        x = self.PAD + sum(self.tws[:i]) + i * self.GAP
+        return QRectF(self.sh + x * ue, self.sh + 4 * ue, self.tws[i] * ue, (self.H - 8) * ue)
 
     def set_state(self, batt, vol, muted):
         if (batt, vol, bool(muted)) != (self.batt, self.vol, self.muted):
             self.batt, self.vol, self.muted = batt, vol, bool(muted)
+            self._refit()
             self.update()
 
     def set_weather(self, wx):
         if wx != self.wx:
             self.wx = wx
+            self._refit()
             self.update()
 
     def draw(self, p, r, P):

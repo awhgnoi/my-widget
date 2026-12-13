@@ -23,6 +23,7 @@ from appconfig import DEFAULT_CONFIG
 from common import find_shortcut, open_target
 from dock_icons import IconBank
 from dock_popups import CalcPopup, DownloadStrip, DrawerPanel, PreviewPanel, SearchPopup, StatusBar, VolumePopup, TipLabel
+import dock_view as DV
 from dock_view import DockView, DragGhost
 from todo_popup import TodoPopup
 
@@ -49,9 +50,36 @@ class ThumbLoader(QObject):
     """창 미리보기 사진을 뒤에서 읽어요 (화면이 멈추지 않게). 새로 요청하면 이전 요청은 멈춰요."""
     ready = Signal(int, QImage)
 
+    CACHE_MAX = 24
+
     def __init__(self):
         super().__init__()
         self.gen = 0
+        self.cache = {}                                    # 창 → 마지막으로 읽은 모습 (최소화된 창은 이걸로 미리보기)
+        self._snapping = False
+
+    def remember(self, h, img):
+        self.cache.pop(h, None)
+        self.cache[h] = img
+        while len(self.cache) > self.CACHE_MAX:
+            self.cache.pop(next(iter(self.cache)))
+
+    def snap(self, hwnd):
+        """앞 창의 지금 모습을 뒤에서 읽어 기억해 둬요 (나중에 그 창이 최소화돼도 마지막 모습을 보여주려고)."""
+        if self._snapping or not hwnd:
+            return
+        self._snapping = True
+
+        def run():
+            try:
+                img = W.capture(hwnd, 360)
+                if img is not None:
+                    self.remember(int(hwnd), img)
+            except Exception:                              # noqa: BLE001
+                pass
+            finally:
+                self._snapping = False
+        threading.Thread(target=run, daemon=True).start()
 
     def load(self, hwnds):
         self.gen += 1
@@ -66,6 +94,10 @@ class ThumbLoader(QObject):
                     img = W.capture(h)
                 except Exception:                              # noqa: BLE001
                     img = None
+                if img is not None:
+                    self.remember(int(h), img)
+                else:
+                    img = self.cache.get(int(h))              # 최소화돼서 못 읽으면 마지막으로 기억해 둔 모습
                 if gen != self.gen:
                     return
                 self.ready.emit(int(h), img if img is not None else QImage())
@@ -113,6 +145,7 @@ class DockController(QObject):
         self.status = StatusBar(self, on_mute=lambda: self.main.vol.toggle_mute(), on_volume=lambda p: self.main.vol.set_percent(p),
                                on_open_volume=self.toggle_volume)   # 오른쪽 아래 상태 막대
         self.thumbs = ThumbLoader()
+        self._snap_t = 0.0
         self.thumbs.ready.connect(self.on_thumb)
         self.vis_anim = anim.Anim(parent=self)
         self.vis_anim.valueChanged.connect(self._set_vis)
@@ -142,7 +175,21 @@ class DockController(QObject):
     def conf(self):
         c = dict(DEFAULT_CONFIG["dock"])
         c.update(self.main.cfg.get("dock") or {})
+        if c.get("hide_mode") not in ("fullscreen", "always", "never"):
+            c["hide_mode"] = "fullscreen"
+        if c["hide_mode"] == "fullscreen" and c.get("autohide"):          # 예전 설정(autohide)을 그대로 따라요
+            c["hide_mode"] = "always"
+        if c.get("drawer_handle") not in ("show", "hover", "off"):
+            c["drawer_handle"] = "show"
         return c
+
+    def rest_rect(self):
+        """독이 다 올라왔을 때의 창 자리 (설정의 아래 여백·가로 옮김 반영)."""
+        scr, v, c = self.screen_rect(), self.view, self.conf()
+        w, h = v.width(), v.height()
+        x = scr.left() + (scr.width() - w) // 2 + int(c.get("offset_x", 0))
+        y = scr.bottom() + 1 - h + round(DV.BOT * self.ue - float(c.get("bottom_gap", 12)))
+        return QRect(x, y, w, h)
 
     def screen_rect(self):
         scr = self.main.geo.screen
@@ -250,7 +297,7 @@ class DockController(QObject):
         self.set_visible(True)
         scr, v = self.screen_rect(), self.view
         w, h = v.width(), v.height()
-        anchor = QRect(scr.left() + (scr.width() - w) // 2, scr.bottom() + 1 - h, w, h)      # 독이 다 올라왔을 때의 자리
+        anchor = self.rest_rect()                                  # 독이 다 올라왔을 때의 자리
         token = object()
         self._search_token = token
         self.last_near = time.monotonic()
@@ -313,6 +360,7 @@ class DockController(QObject):
         except (TypeError, ValueError):
             self.max_pct = 70.0
         self.view.stack_max = int(c["stack_max"])
+        self.view.tab_mode = c["drawer_handle"]
         self.apply_taskbar(restore_if_off=True)
         self.apply_keyhook()
         self.bank.clear()
@@ -336,8 +384,9 @@ class DockController(QObject):
         v = self.view
         w, h = v.width(), v.height()
         shift = round(self.drawer_t * self.SHIFT * self.ue)
-        x = scr.left() + (scr.width() - w) // 2
-        y = scr.bottom() + 1 - h - shift + round((1.0 - self.vis) * h * 0.85)
+        rest = self.rest_rect()
+        x = rest.left()
+        y = rest.top() - shift + round((1.0 - self.vis) * h * 0.85)
         v.move(x, y)
         self.place_status()
 
@@ -349,13 +398,33 @@ class DockController(QObject):
             if st.isVisible():
                 st.hide()
             return
-        scr, ue = self.screen_rect(), self.ue
+        scr, ue, c = self.screen_rect(), self.ue, self.conf()
+        st.set_spacing(c.get("status_gap", 2), c.get("status_pad", 8))
         if abs(st.ue_last - ue) > 1e-4:
             st.ue_last = ue
             st.relayout()
-        m = round(14 * ue)
-        x = scr.right() + 1 - m - st.width() + st.sh
-        y = scr.bottom() + 1 - m - st.height() + st.sh + round((1.0 - self.vis) * (st.height() + m))
+        right = int(c.get("status_right", -1))
+        if right < 0:                                                  # 자동: 위젯(오른쪽에 붙였을 때)의 오른쪽 끝에 맞춰요
+            right = round(14 * ue)
+            try:
+                g = self.main.geo
+                if getattr(g, "side", "right") == "right":
+                    import layout_store as LS
+                    gw = LS.COLS * g.cw + (LS.COLS - 1) * g.g
+                    sg = g.screen.geometry()
+                    right = max(0, sg.right() + 1 - (sg.left() + g.x0 + gw))
+            except Exception:                                          # noqa: BLE001
+                pass
+        bottom = int(c.get("status_bottom", -1))
+        rest = self.rest_rect()
+        if bottom < 0:                                                 # 자동: 독 판의 세로 가운데에 맞춰요
+            pl = self.view.pill_rect()
+            mid = rest.top() + pl.top() + pl.height() / 2.0
+            top = round(mid - st.ch / 2.0)
+        else:
+            top = scr.bottom() + 1 - bottom - st.ch
+        x = scr.right() + 1 - right - st.cw - st.sh
+        y = top - st.sh + round((1.0 - self.vis) * (st.height() + 14 * ue))
         st.move(x, y)
         st.setWindowOpacity(min(1.0, self.vis))
         if not st.isVisible():
@@ -417,7 +486,7 @@ class DockController(QObject):
         self.vis_anim.stop()
         self.vis_anim.setStartValue(self.vis)
         self.vis_anim.setEndValue(1.0 if want else 0.0)
-        self.vis_anim.setDuration(ms if ms is not None else (260 if want else 200))
+        self.vis_anim.setDuration(ms if ms is not None else int(self.conf().get("show_ms", 260) if want else self.conf().get("hide_ms", 200)))
         self.vis_anim.setEasingCurve(QEasingCurve(QEasingCurve.OutCubic if want else QEasingCurve.InCubic))
         if want:
             if not self.view.isVisible():
@@ -443,9 +512,11 @@ class DockController(QObject):
 
     def _in_wake(self, pos):
         sg = self.main.geo.screen.geometry()
-        s = float(self.main.geo.scale)
-        w = max(200, round(900 * s))
-        return QRect(sg.center().x() - w // 2, sg.bottom() - 11, w, 12).contains(pos)
+        c = self.conf()
+        w = max(100, int(c.get("wake_w", 900)))
+        h = max(2, int(c.get("wake_h", 12)))
+        cx = sg.center().x() + int(c.get("offset_x", 0))
+        return QRect(cx - w // 2, sg.bottom() + 1 - h, w, h).contains(pos)
 
     def note(self, text):
         """독이 올라오거나 내려간 이유, 앞 창 판정이 바뀐 일을 widget.log 에 한 줄 남겨요 (나중에 원인을 찾을 수 있게). 많이 쌓이지 않게 300줄까지만."""
@@ -475,23 +546,24 @@ class DockController(QObject):
         if near:
             self.last_near = now
         c = self.conf()
-        can_hide = bool(c["autohide"]) or self.covering
+        mode = c["hide_mode"]
+        can_hide = mode == "always" or (mode == "fullscreen" and self.covering)
         want = self.vis_target
         why = ""
         if not can_hide:
             want = True
-            why = "자동 숨김이 꺼져 있고 앞 창이 화면을 꽉 채우지 않아서"
+            why = ("숨김 방식이 '항상 보임'이라서" if mode == "never" else "자동 숨김이 꺼져 있고 앞 창이 화면을 꽉 채우지 않아서")
         elif self.main.shown:
             want = False                                       # 위젯 판이 열려 있는 동안은 내려가 있어요
             why = "위젯 판이 열려서"
         elif self.vis_target:
             if not near and now - self.last_near >= float(c["hide_sec"]):
                 want = False
-                why = ("앞 창이 화면을 꽉 채웠고 " if self.covering else "자동 숨김이 켜져 있고 ") + f"마우스가 {float(c['hide_sec']):g}초 넘게 독 밖에 있어서"
+                why = ("앞 창이 화면을 꽉 채웠고 " if mode == "fullscreen" else "자동 숨김이 켜져 있고 ") + f"마우스가 {float(c['hide_sec']):g}초 넘게 독 밖에 있어서"
         elif self._in_wake(pos):
             if self.wake_since is None:
                 self.wake_since = now
-            if now - self.wake_since >= 0.12:
+            if now - self.wake_since >= float(c.get("wake_ms", 120)) / 1000.0:
                 want, self.last_near = True, now
                 why = "마우스가 화면 아래 가운데에 머물러서"
         else:
@@ -507,6 +579,12 @@ class DockController(QObject):
     def state(self):
         """앞에 있는 창이 화면을 꽉 채웠는지 (그러면 독은 내려갈 수 있는 상태)."""
         dock_hwnd = int(self.view.winId())                 # 독이 내려가 숨어 있어도 '독이 있는 모니터'를 알아야 다른 모니터 창을 걸러내요
+        now = time.monotonic()
+        if self.conf().get("preview_minimized", True) and now - self._snap_t >= 2.5:      # 앞 창의 모습을 가끔 기억해 둬요 (최소화된 뒤 미리보기용)
+            self._snap_t = now
+            fi = W.fg_info(dock_hwnd, with_exe=False)
+            if fi.get("hwnd") and not fi.get("mine") and not fi.get("shell"):
+                self.thumbs.snap(fi["hwnd"])
         cov = W.fg_covering(dock_hwnd)
         if cov is None:
             return                                         # 앞 창을 못 읽은 순간에는 판정을 바꾸지 않아요 (독이 괜히 올라오지 않게)
@@ -725,7 +803,7 @@ class DockController(QObject):
             return
         self.tip.disappear(40)
         self.preview.show_windows(it["key"], it["name"], it["path"], wins, self._icon_anchor(it["key"]))
-        self.thumbs.load([w["hwnd"] for w in wins if not w["minimized"]])
+        self.thumbs.load([w["hwnd"] for w in wins if not w["minimized"] or self.conf().get("preview_minimized", True)])
 
     def refresh_preview(self):
         """미리보기가 떠 있는 동안 창이 늘거나 줄거나 제목이 바뀌면 고쳐 그려요."""
@@ -768,10 +846,11 @@ class DockController(QObject):
         self.show_drawer_panel()
 
     def show_drawer_panel(self):
-        scr, ue, v = self.screen_rect(), self.ue, self.view
-        dock_top = scr.bottom() + 1 - v.height() + round(v.pill_y())   # 독 판의 윗변 (독이 다 올라왔을 때)
+        ue, v = self.ue, self.view
+        rest = self.rest_rect()
+        dock_top = rest.top() + round(v.pill_y())                     # 독 판의 윗변 (독이 다 올라왔을 때)
         top = dock_top - round((17 + 8 + 66) * ue)                   # 손잡이(17) + 간격(8) + 서랍 높이(66) 만큼 위
-        self.drawer.show_entries(self.data.drawer, scr.center().x(), top)
+        self.drawer.show_entries(self.data.drawer, rest.center().x(), top)
 
     def close_drawer(self):
         self.drawer_open = False
