@@ -465,7 +465,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
 
     # ───────────── 위치·크기 ─────────────
     def prof_default(self):
-        return {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0, "side": "right"}
+        return {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0, "side": "right", "valign": "center"}
 
     def mon_key(self):
         scr = QApplication.screens()
@@ -523,6 +523,11 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.side.addItem("왼쪽", "left")
         f.addRow("위젯을 붙일 쪽", self.side)
         f.addRow("옆 여백(px)", self.mr)
+        self.valign = QComboBox()
+        self.valign.addItem("화면 세로 가운데", "center")
+        self.valign.addItem("위쪽에 붙임 (아래 위쪽 여백만큼 띄움)", "top")
+        self.valign.currentIndexChanged.connect(lambda *_: self.mt.setEnabled(self.valign.currentData() == "top"))
+        f.addRow("위젯 세로 위치", self.valign)
         f.addRow("위쪽 여백(px)", self.mt)
         UI.row(f, "크기 배율", g_box, "켜 두면 모니터를 바꿔도 위젯 크기(배율)가 그대로예요. 5% 단위로 바꾸거나 직접 입력하세요.")
         UI.row(f, "모니터별 배율", sc_box, "위 '같은 배율'을 끄면 이 모니터(해상도)만의 배율을 따로 정해요. 자동은 화면의 긴 쪽 ÷ 1920 이에요.")
@@ -614,6 +619,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.side.setCurrentIndex(1 if p.get("side") == "left" else 0)
         self.mr.setValue(int(p.get("margin_right", 20)))
         self.mt.setValue(int(p.get("margin_top", 40)))
+        self.valign.setCurrentIndex(1 if p.get("valign") == "top" else 0)
+        self.mt.setEnabled(self.valign.currentData() == "top")
         sc = p.get("scale", "auto")
         auto = not isinstance(sc, (int, float)) or sc <= 0
         self.scale_auto.setChecked(auto)
@@ -631,6 +638,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         p = self.profiles.setdefault(key, self.prof_default())
         p["margin_right"], p["margin_top"] = self.mr.value(), self.mt.value()
         p["side"] = self.side.currentData()
+        p["valign"] = self.valign.currentData()
         p["scale"] = "auto" if self.scale_auto.isChecked() else self.scale_pct.value() / 100.0
         p["default_place"] = max(0, self.dplace.currentIndex())
         self.stored.add(key)
