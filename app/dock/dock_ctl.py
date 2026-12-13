@@ -73,7 +73,7 @@ class ThumbLoader(QObject):
 
 
 class DockController(QObject):
-    SHIFT = 70.0                       # 서랍이 열리면 독이 올라가는 정도 (단위)
+    SHIFT = 0.0                        # 서랍이 열려도 독은 올라가지 않아요 (서랍이 독 위쪽에 떠요)
 
     def __init__(self, main):
         super().__init__()
@@ -679,9 +679,10 @@ class DockController(QObject):
         self.show_drawer_panel()
 
     def show_drawer_panel(self):
-        scr, ue = self.screen_rect(), self.ue
-        bottom = scr.bottom() + 1 - round(self.SHIFT * ue)           # 독 창이 다 올라갔을 때의 아래 끝
-        self.drawer.show_entries(self.data.drawer, scr.center().x(), bottom - round(6 * ue))
+        scr, ue, v = self.screen_rect(), self.ue, self.view
+        dock_top = scr.bottom() + 1 - v.height() + round(v.pill_y())   # 독 판의 윗변 (독이 다 올라왔을 때)
+        top = dock_top - round((17 + 8 + 66) * ue)                   # 손잡이(17) + 간격(8) + 서랍 높이(66) 만큼 위
+        self.drawer.show_entries(self.data.drawer, scr.center().x(), top)
 
     def close_drawer(self):
         self.drawer_open = False

@@ -13,7 +13,7 @@ from setwindow import paint_shadow
 from theme import T
 from vbase import draw_text, font, with_alpha
 
-SH, HEAD, TAB_H, BOT = 24.0, 40.0, 21.0, 12.0          # 그림자 여백, 확대된 아이콘이 튀어나올 위쪽 여백, 서랍 손잡이 칸, 아래 여백 (단위)
+SH, HEAD, TAB_H, BOT = 24.0, 40.0, 0.0, 12.0           # 그림자 여백, 확대된 아이콘이 튀어나올 위쪽 여백, (예전 아래쪽 손잡이 칸: 손잡이를 판 위쪽으로 옮겨서 0), 아래 여백 (단위)
 TILE_KEYS = ("dl", "memo", "calc", "clock")
 
 
@@ -171,7 +171,7 @@ class DockView(QWidget):
     def tab_rect(self):
         ue = self.ue
         pr = self.pill_rect()
-        return QRectF(self.width() / 2.0 - 48 * ue, pr.bottom() + 4 * ue, 96 * ue, 17 * ue)
+        return QRectF(self.width() / 2.0 - 48 * ue, pr.top() - 16 * ue, 96 * ue, 17 * ue)        # 판 위쪽 가장자리에 붙은 '더보기' 손잡이
 
     def global_rect(self, rect):
         r = QRectF(rect)
@@ -186,11 +186,11 @@ class DockView(QWidget):
 
     def hit_at(self, pos):
         ue = self.ue
+        if self.hover and self.hover[0] == "icon" and self.icon_rect(self.hover[1]).contains(pos):
+            return self.hover                                           # 판 위로 튀어나온 확대 아이콘 (손잡이와 겹치면 아이콘이 먼저)
         if self.tab_rect().adjusted(-4 * ue, -3 * ue, 4 * ue, 3 * ue).contains(pos):
             return ("tab", None)
         pr = self.pill_rect()
-        if self.hover and self.hover[0] == "icon" and self.icon_rect(self.hover[1]).contains(pos):
-            return self.hover                                           # 판 위로 튀어나온 확대 아이콘
         if not (pr.top() - 4 * ue <= pos.y() <= pr.bottom()):
             return None
         for name in TILE_KEYS:
@@ -345,20 +345,20 @@ class DockView(QWidget):
         r = self.tab_rect()
         hot = self.hover == ("tab", None)
         path = QPainterPath()
-        rb, rt = 9 * ue, 3 * ue
-        path.moveTo(r.left(), r.top() + rt)
-        path.quadTo(r.left(), r.top(), r.left() + rt, r.top())
-        path.lineTo(r.right() - rt, r.top())
-        path.quadTo(r.right(), r.top(), r.right(), r.top() + rt)
-        path.lineTo(r.right(), r.bottom() - rb)
-        path.quadTo(r.right(), r.bottom(), r.right() - rb, r.bottom())
-        path.lineTo(r.left() + rb, r.bottom())
-        path.quadTo(r.left(), r.bottom(), r.left(), r.bottom() - rb)
+        rb, rt = 9 * ue, 3 * ue                                     # 위쪽 모서리는 크게 둥글고, 판에 닿는 아래쪽은 살짝만
+        path.moveTo(r.left(), r.bottom() - rt)
+        path.quadTo(r.left(), r.bottom(), r.left() + rt, r.bottom())
+        path.lineTo(r.right() - rt, r.bottom())
+        path.quadTo(r.right(), r.bottom(), r.right(), r.bottom() - rt)
+        path.lineTo(r.right(), r.top() + rb)
+        path.quadTo(r.right(), r.top(), r.right() - rb, r.top())
+        path.lineTo(r.left() + rb, r.top())
+        path.quadTo(r.left(), r.top(), r.left(), r.top() + rb)
         path.closeSubpath()
         p.fillPath(path, P["tab_hot"] if hot else P["tab"])
         c = r.center()
         p.setPen(QPen(P["chev"], 1.8 * ue, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPolyline([QPointF(c.x() - 5 * ue, c.y() - 1.8 * ue), QPointF(c.x(), c.y() + 2.6 * ue), QPointF(c.x() + 5 * ue, c.y() - 1.8 * ue)])
+        p.drawPolyline([QPointF(c.x() - 5 * ue, c.y() + 1.8 * ue), QPointF(c.x(), c.y() - 2.6 * ue), QPointF(c.x() + 5 * ue, c.y() + 1.8 * ue)])
 
     # ───────────── 마우스 ─────────────
     def update_mask(self):
