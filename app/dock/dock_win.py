@@ -10,6 +10,8 @@ import time
 
 IS_WIN = sys.platform == "win32"
 
+TRANSIENT_CLASSES = {"xamlexplorerhostislandwindow", "multitaskingviewframe", "windows.ui.core.corewindow",
+                     "applicationframeinputsinkwindow", "tooltips_class32", "foregroundstaging", "taskswitcherwnd", "taskswitcheroverlaywnd"}   # 창 전환·시작 메뉴처럼 잠깐 앞에 오는 시스템 창
 SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd", "windows.ui.core.corewindow",
                  "applicationframeinputsinkwindow", "xamlexplorerhostislandwindow", "multitaskingviewframe", "tooltips_class32"}
 IGNORE_EXES = {"applicationframehost.exe", "textinputhost.exe", "searchhost.exe", "startmenuexperiencehost.exe",
@@ -272,6 +274,8 @@ def fg_covering(dock_hwnd=0, tiled=True):
     info = fg_info(dock_hwnd, with_exe=False)
     if not info:
         return None                                         # 못 읽음 (호출하는 쪽이 지난 판정을 그대로 둘 수 있게)
+    if str(info.get("cls", "")).lower() in TRANSIENT_CLASSES:
+        return None                                         # 창 전환 중 잠깐 앞에 오는 시스템 창: 지난 판정을 그대로 둬요
     if covering_from(info, dock_hwnd):
         return True
     if info.get("shell") or info.get("mine") or not info.get("same_monitor") or not info.get("monitor"):

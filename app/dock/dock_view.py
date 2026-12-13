@@ -8,6 +8,7 @@ from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QWidget
 
+import dock_icons as DI
 import dock_model as M
 from setwindow import paint_shadow
 from theme import T
@@ -283,9 +284,9 @@ class DockView(QWidget):
             if sh_k > 0.0 and not dimmed:                                  # 아이콘 뒤 그림자 (살짝 아래로 번진 부드러운 그림자)
                 spx = self.ctl.bank.shadow(key, pm)
                 if spx is not None:
-                    grow = rect.width() * 0.22
-                    p.setOpacity(a * op * sh_k * 0.62)
-                    p.drawPixmap(QRectF(rect.left() - grow / 2, rect.top() - grow / 2 + rect.height() * 0.07, rect.width() + grow, rect.height() + grow), spx, QRectF(spx.rect()))
+                    g = rect.width() * DI.SHADOW_PAD
+                    p.setOpacity(min(1.0, a * op * sh_k * 1.15))
+                    p.drawPixmap(rect.adjusted(-g, -g, g, g), spx, QRectF(spx.rect()))
             p.setOpacity(a * op)
             p.drawPixmap(rect, pm, QRectF(pm.rect()))
         p.setOpacity(1.0)

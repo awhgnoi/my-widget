@@ -279,7 +279,12 @@ class PreviewPanel(GlassPopup):
                     draw_text(p, box.adjusted(0, 0, 0, -4 * ue), "최소화됨", 10.5 * ue, QColor("white"), True, Qt.AlignHCenter | Qt.AlignBottom)
                 p.restore()
             else:
-                draw_text(p, tr, "최소화됨" if w.get("minimized") else "미리보기 없음", 10.5 * ue, P["sub"], False, Qt.AlignCenter)
+                big = self.ctl.bank.big(self.key, self.name, self.path, max(16, round(34 * ue * self.ctl.dpr)))
+                p.save()
+                p.setOpacity(0.9)
+                p.drawPixmap(QRectF(tr.center().x() - 17 * ue, tr.center().y() - 22 * ue, 34 * ue, 34 * ue), big, QRectF(big.rect()))
+                p.restore()
+                draw_text(p, tr.adjusted(0, 0, 0, -6 * ue), "최소화됨" if w.get("minimized") else "미리보기 없음", 10.5 * ue, P["sub"], False, Qt.AlignHCenter | Qt.AlignBottom)
             cr = self.close_rect(i)
             xhot = hot and self.hot[1]
             if xhot:
@@ -450,7 +455,7 @@ class DrawerPanel(GlassPopup):
                 label = e["name"]
             pm = self.ctl.bank.big(e["id"], e["name"], e["path"], max(16, round(M.IC * ue * M.MAG[0] * self.ctl.dpr)))
             p.drawPixmap(c, pm, QRectF(pm.rect()))
-        draw_text(p, QRectF(r.left() + 8 * ue, r.bottom() - 22 * ue, r.width() - 16 * ue, 16 * ue), label or "끌어서 독으로 옮길 수 있어요", 10.5 * ue, P["sub"], False, Qt.AlignCenter)
+        draw_text(p, QRectF(r.left() + 8 * ue, r.bottom() - 22 * ue, r.width() - 16 * ue, 16 * ue), label or "", 10.5 * ue, P["sub"], False, Qt.AlignCenter)
 
     def _hit(self, pos):
         for i in range(self.n_cells()):
@@ -1303,7 +1308,8 @@ class StatusBar(GlassPopup):
 class MusicPopup(VolumePopup):
     """상태 막대의 소리 칸을 왼쪽 클릭하면 뜨는 음악 조절 창: 앨범 그림, 제목·가수, 진행 막대, 이전·재생/멈춤·다음.
     닫는 방식은 볼륨 창과 같아요 (다른 곳을 누르거나 Esc). 재생 정보가 없으면 음악 앱 열기 단추가 나와요."""
-    W, H = 320.0, 150.0
+    W, H = 352.0, 150.0
+    ART_W, ART_H = 120.0, 67.5                    # 유튜브 썸네일 비율 16:9
 
     def __init__(self, ctl, anchor, on_closed=None):
         GlassPopup.__init__(self, ctl)
@@ -1333,9 +1339,30 @@ class MusicPopup(VolumePopup):
             self._pm = None
             if thumb:
                 pm = QPixmap()
-                if pm.loadFromData(bytes(thumb)):
-                    self._pm = pm
+                if pm.loadFromData(bytes(thumb)) and pm.width() > 0 and pm.height() > 0:
+                    self._pm = self._compose(pm)
         self.update()
+
+    @staticmethod
+    def _compose(pm):
+        """어떤 그림이든 16:9 썸네일 모양(512x288)으로 만들어요. 이미 16:9 에 가까우면 그대로 맞추고, 정사각형 같은 그림은 흐린 배경 위에 가운데 놓아요 (잘리지 않아요)."""
+        W, H = 512, 288
+        out = QPixmap(W, H)
+        out.fill(QColor(0, 0, 0))
+        q = QPainter(out)
+        q.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        ratio = pm.width() / pm.height()
+        if abs(ratio - 16 / 9) < 0.06:
+            q.drawPixmap(QRectF(0, 0, W, H), pm, QRectF(pm.rect()))
+        else:
+            small = pm.scaled(32, 18, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            back = small.scaled(W, H, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            q.drawPixmap(QRectF(0, 0, W, H), back, QRectF((back.width() - W) / 2.0, (back.height() - H) / 2.0, W, H))
+            q.fillRect(0, 0, W, H, QColor(0, 0, 0, 80))
+            fit = pm.scaled(W, H, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            q.drawPixmap((W - fit.width()) // 2, (H - fit.height()) // 2, fit)
+        q.end()
+        return out
 
     def btns(self):
         ue, c = self.ue, self.content_rect()
@@ -1354,14 +1381,18 @@ class MusicPopup(VolumePopup):
         txt = QColor(P["text"])
         soft = QColor(txt.red(), txt.green(), txt.blue(), 150)
         has = bool(self.info.get("title"))
-        art = QRectF(r.left() + 16 * ue, r.top() + 16 * ue, 64 * ue, 64 * ue)
+        art = QRectF(r.left() + 16 * ue, r.top() + 16 * ue, self.ART_W * ue, self.ART_H * ue)
         if self._pm is not None:
             clip = QPainterPath()
             clip.addRoundedRect(art, 10 * ue, 10 * ue)
             p.save()
             p.setClipPath(clip)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.drawPixmap(art, self._pm, QRectF(self._pm.rect()))
             p.restore()
+            p.setPen(QPen(QColor(255, 255, 255, 36), 1.0 * ue))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(art.adjusted(0.5, 0.5, -0.5, -0.5), 10 * ue, 10 * ue)
         else:
             p.setPen(Qt.NoPen)
             p.setBrush(P["card"])

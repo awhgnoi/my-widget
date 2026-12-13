@@ -50,13 +50,14 @@ class ThumbLoader(QObject):
     """창 미리보기 사진을 뒤에서 읽어요 (화면이 멈추지 않게). 새로 요청하면 이전 요청은 멈춰요."""
     ready = Signal(int, QImage)
 
-    CACHE_MAX = 24
+    CACHE_MAX = 48
 
     def __init__(self):
         super().__init__()
         self.gen = 0
         self.cache = {}                                    # 창 → 마지막으로 읽은 모습 (최소화된 창은 이걸로 미리보기)
         self._snapping = False
+        self._rr = -1
 
     def remember(self, h, img):
         self.cache.pop(h, None)
@@ -80,6 +81,14 @@ class ThumbLoader(QObject):
             finally:
                 self._snapping = False
         threading.Thread(target=run, daemon=True).start()
+
+    def snap_round(self, hwnds):
+        """보이는 창들을 한 번에 하나씩 돌아가며 기억해 둬요 (최소화돼도 마지막 모습을 보여주려고)."""
+        hwnds = [int(h) for h in hwnds if h]
+        if not hwnds or self._snapping:
+            return
+        self._rr = (self._rr + 1) % len(hwnds)
+        self.snap(hwnds[self._rr])
 
     def load(self, hwnds):
         self.gen += 1
@@ -136,6 +145,7 @@ class DockController(QObject):
         self._was_open = set()
         self._pending = None
         self._clock_key = None
+        self._uncov_t0 = None
         self._toast = ""
         self.items = []
         self.by_id, self.extras, self.run_order, self._sig = {}, {}, [], None
@@ -665,6 +675,14 @@ class DockController(QObject):
         cov = W.fg_covering(dock_hwnd, tiled=bool(self.conf().get("hide_tiled", True)))
         if cov is None:
             return                                         # 앞 창을 못 읽은 순간에는 판정을 바꾸지 않아요 (독이 괜히 올라오지 않게)
+        if cov:
+            self._uncov_t0 = None
+        elif self.covering:                                # 꽉 채운 창에서 다른 창으로 넘어가는 동안의 잠깐을 '내려오지 않음'으로 보고 독이 올라오지 않게 기다려요
+            if self._uncov_t0 is None:
+                self._uncov_t0 = now
+            if now - self._uncov_t0 < max(0.0, float(self.conf().get("uncover_ms", 1000))) / 1000.0:
+                return
+            self._uncov_t0 = None
         if cov != self.covering:
             self.covering = cov
             self.note(f"앞 창 판정이 '{'화면을 꽉 채움' if cov else '화면을 꽉 채우지 않음'}'으로 바뀜 ({W.describe_fg(W.fg_info(dock_hwnd))})")
@@ -696,6 +714,8 @@ class DockController(QObject):
                tuple((k, tuple(w["hwnd"] for w in v["windows"])) for k, v in sorted(extras.items())),
                tuple(self.run_order), tuple(w["minimized"] for w in wins))
         self.by_id, self.extras = by_id, extras
+        if self.conf().get("preview_minimized", True) and not force:
+            self.thumbs.snap_round([w["hwnd"] for w in wins if not w["minimized"]])      # 열려 있는 창을 돌아가며 기억해 둬요 (나중에 최소화돼도 마지막 모습을 보여줘요)
         if force or sig != self._sig:
             self._sig = sig
             self.push()
@@ -966,7 +986,7 @@ class DockController(QObject):
             else:
                 self.click_item(it)
         elif kind == "tile" and button == "left":
-            {"dl": self.open_downloads, "memo": self.toggle_memo, "calc": self.toggle_calc, "clock": self.open_clock_todo}[name]()
+            {"dl": self.open_downloads, "memo": self.toggle_memo, "calc": self.toggle_calc, "clock": lambda: None}[name]()
         elif kind == "tab" and button == "left":
             self.toggle_drawer_pin()
 
@@ -1003,13 +1023,26 @@ class DockController(QObject):
         self.todo_from_dock = True
         self.main.open_todo_at(self._tile_global("clock").toRect(), False, above=True)
 
+    def _popup_side(self, anchor):
+        """독 타일에서 열리는 창이 아래로 갈지 위로 갈지 ('below' / 'above'). 서랍·계산기와 같은 규칙이에요."""
+        try:
+            d = self.conf().get("drawer_dir", "auto")
+        except Exception:                                            # noqa: BLE001
+            d = "auto"
+        if d == "down":
+            return "below"
+        if d == "up":
+            return "above"
+        scr = self.screen_rect()
+        return "below" if anchor.center().y() < scr.top() + scr.height() / 2.0 else "above"
+
     def toggle_memo(self):
         if "memo" in self._was_open:
             return
         token = object()
         self._memo_token = token
         self.memo_pop = TodoPopup(self.main, self._tile_global("memo").toRect(), self.memo_items, self._memo_changed, False,
-                                  on_closed=lambda: self._editor_closed("memo", token), title="메모", timed=False, bullet="dot", place="above")
+                                  on_closed=lambda: self._editor_closed("memo", token), title="메모", timed=False, bullet="dot", place=self._popup_side(self._tile_global("memo")))
 
     def _memo_changed(self):
         todo_store.save(self.memo_items, S.MEMO_FILE)
@@ -1108,6 +1141,20 @@ class DockController(QObject):
         cfg["chime"] = ch
         QTimer.singleShot(0, lambda: self.main.apply_config(cfg))
         self.toast("정시 알림 켜짐" if ch["on"] else "정시 알림 꺼짐")
+
+    # ───────────── 옵션창에서 독·서랍 프로그램 목록 바꾸기 ─────────────
+    @safe
+    def set_programs(self, apps, drawer):
+        """옵션창의 '독 프로그램' 목록을 그대로 독에 반영해요. 바뀐 것이 없으면 아무것도 하지 않아요."""
+        new = M.DockData(apps, drawer)
+        if new.to_json() == self.data.to_json():
+            return False
+        old_ids = {e["id"] for e in self.data.apps + self.data.drawer}
+        self.data = new
+        for k in old_ids - {e["id"] for e in new.apps + new.drawer}:
+            self.bank.forget(k)
+        self._changed()
+        return True
 
     # ───────────── 서랍에 프로그램 추가 (+) ─────────────
     def add_drawer_program(self):

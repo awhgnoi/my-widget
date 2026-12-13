@@ -52,20 +52,52 @@ def smooth_up(pm, px):
         return pm
 
 
-def make_shadow(pm):
-    """아이콘 모양대로 번진 검은 그림자 그림 (작게 만들어 두 번 줄였다 키워서 부드럽게 번지게 해요)."""
-    n = 56
-    img = pm.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied).scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+SHADOW_PAD = 0.32                       # 그림자 그림이 아이콘 둘레로 번지는 여백 (아이콘 크기 대비)
+
+
+def _blur(img, radius):
+    """진짜 가우시안 번짐 (Qt 그래픽 효과). 같은 크기의 그림을 돌려줘요."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene
+    scene = QGraphicsScene()
+    item = QGraphicsPixmapItem(QPixmap.fromImage(img))
+    eff = QGraphicsBlurEffect()
+    eff.setBlurHints(QGraphicsBlurEffect.QualityHint)
+    eff.setBlurRadius(radius)
+    item.setGraphicsEffect(eff)
+    scene.addItem(item)
     out = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
     out.fill(0)
     p = QPainter(out)
-    p.drawImage(0, 0, img)
-    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
-    p.fillRect(out.rect(), QColor(0, 0, 0))
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    scene.render(p, QRectF(0, 0, img.width(), img.height()), QRectF(0, 0, img.width(), img.height()))
     p.end()
-    for k in (28, 14):
-        out = out.scaled(k, k, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    out = out.scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return out
+
+
+def make_shadow(pm):
+    """아이콘 모양대로 만든 2겹 그림자: 넓고 옅은 주변 그림자 + 아이콘 바로 밑의 짙고 좁은 접촉 그림자.
+    아이콘 둘레로 SHADOW_PAD 만큼 여백이 있는 정사각 그림이에요 (그릴 때 아이콘 자리를 그만큼 키워서 그려요)."""
+    n = 96
+    pad = int(n * SHADOW_PAD)
+    size = n + 2 * pad
+    sil = pm.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied).scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    p = QPainter(sil)
+    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    p.fillRect(sil.rect(), QColor(0, 0, 0))
+    p.end()
+    out = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    out.fill(0)
+    q = QPainter(out)
+    for radius, dy, alpha in ((n * 0.095, n * 0.075, 0.34), (n * 0.032, n * 0.028, 0.52)):         # (번지는 정도, 아래로 내린 정도, 짙기)
+        layer = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        layer.fill(0)
+        lp = QPainter(layer)
+        lp.drawImage(pad, pad + int(round(dy)), sil)
+        lp.end()
+        q.setOpacity(alpha)
+        q.drawImage(0, 0, _blur(layer, radius))
+    q.end()
     return QPixmap.fromImage(out)
 
 
