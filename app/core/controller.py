@@ -182,13 +182,18 @@ class Controller(QObject):
         return i if 0 <= i < len(self.cfg["places"]) else 0
 
     def used_rows(self, cfg=None):
-        """처음 보이는 세트(홈 세트)의 박스들이 실제로 쓰는 격자 줄 범위 (위 줄, 끝 다음 줄). 없으면 None. 세로 가운데 배치에 써요."""
+        """처음 보이는 세트(홈 세트)의 첫 페이지 박스들이 쓰는 격자 줄 범위와, 모든 페이지를 합친 범위: (첫 페이지 위, 끝 다음, 전체 위, 끝 다음). 없으면 None.
+        세로 가운데 배치는 첫 페이지를 가운데에 두고, 더 긴 다른 페이지가 화면 밖으로 나가지 않게만 맞춰요."""
         try:
             cfg = cfg or self.cfg
             sets = [n for n in ("simple", "full") if cfg["sets"].get(n)]
             home = cfg["home_set"] if cfg.get("home_set") in sets else (sets[0] if sets else None)
-            bb = LS.bbox(self.layouts[home]) if home else None
-            return (bb[1], bb[3]) if bb else None
+            pages = self.layouts[home] if home else None
+            allbb = LS.bbox(pages) if pages else None
+            if not allbb:
+                return None
+            first = LS.bbox(pages[:1]) or allbb
+            return (first[1], first[3], allbb[1], allbb[3])
         except Exception:                                  # noqa: BLE001
             return None
 
@@ -629,6 +634,10 @@ class Controller(QObject):
         win = self.windows[home]
         sg = self.geo.screen.geometry()
         top, h = self.card_span(win)
+        rows = self.used_rows()                                   # 첫 페이지가 쓰는 줄 기준으로 막대를 맞춰요 (다른 페이지가 더 길어도 막대가 첫 페이지 가운데에 와요)
+        if rows:
+            pitch = self.geo.rh + self.geo.g
+            top, h = sg.top() + self.geo.y0 + rows[0] * pitch, (rows[1] - rows[0]) * pitch - self.geo.g
         bl = round(h * 2 / 3)
         th = self.bar_height()
         x = sg.left() + self.bar_gap() if self.geo.side == "left" else sg.right() + 1 - self.bar_gap() - th

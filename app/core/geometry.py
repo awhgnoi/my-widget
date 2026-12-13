@@ -38,9 +38,13 @@ def compute_geo(cfg, rows=None):
     y0 = round(prof["margin_top"])                            # 세로 위치가 '위쪽에 붙임'(top) 이면 위 여백 그대로
     if prof.get("valign") == "center" and rows:
         pitch = rh + g
-        block = (rows[1] - rows[0]) * pitch - g               # 박스가 실제로 쓰는 줄들의 높이
+        block = (rows[1] - rows[0]) * pitch - g               # 첫 페이지 박스가 실제로 쓰는 줄들의 높이
         top = max(8, (sg.height() - block) // 2)             # 화면 가운데에서 그 높이의 절반만큼 위
         y0 = top - rows[0] * pitch                            # 격자 맨 위 줄의 자리 (쓰지 않는 위쪽 줄이 있으면 화면 밖일 수도 있어요)
+        if len(rows) >= 4:                                    # 모든 페이지 범위: 더 긴 페이지가 화면 아래로 넘치면 그만큼만 위로 올려요 (위쪽은 8px 여유)
+            over = (y0 + rows[3] * pitch - g) - (sg.height() - 8)
+            if over > 0:
+                y0 -= over
     return Geo(screen, s, cw, rh, g, x0, y0, key, "left" if prof.get("side") == "left" else "right")
 
 
