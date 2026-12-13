@@ -3,7 +3,8 @@
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
 
-from common import make_font, resolve_icon
+from common import _locate, make_font, read_lnk_icon, resolve_icon
+import dock_win as W
 
 _PALETTE = ["#5b8def", "#f59e0b", "#8b5cf6", "#10b981", "#ef4444", "#0ea5e9", "#d946ef", "#64748b"]
 
@@ -35,6 +36,38 @@ def letter_pixmap(name, px):
     return pm
 
 
+def _hires(path, px):
+    """프로그램·바로가기 파일 안의 큰 아이콘(최대 256)을 직접 읽어 px 크기로 곱게 줄여요. 못 읽으면 None (윈도우가 아닐 때도 None)."""
+    try:
+        low = (path or "").lower()
+        if not path or not W.IS_WIN:
+            return None
+        cands = []
+        if low.endswith(".lnk"):
+            loc, idx = read_lnk_icon(path)
+            loc = _locate(loc)
+            if loc:
+                cands.append((loc, idx))
+            from PySide6.QtCore import QFileInfo
+            tgt = QFileInfo(path).symLinkTarget()
+            if tgt:
+                cands.append((tgt, 0))
+        elif low.endswith((".exe", ".dll", ".ico", ".icl", ".cpl")):
+            cands.append((path, 0))
+        for f, idx in cands:
+            if not f.lower().endswith((".exe", ".dll", ".ico", ".icl", ".cpl", ".scr")):
+                continue
+            img = W.extract_icon(f, idx, 256)
+            if img is not None:
+                from PySide6.QtCore import Qt as _Qt
+                if img.width() != px:
+                    img = img.scaled(px, px, _Qt.KeepAspectRatio, _Qt.SmoothTransformation)
+                return QPixmap.fromImage(img)
+    except Exception as exc:          # noqa: BLE001
+        print("큰 아이콘 읽기 실패:", exc)
+    return None
+
+
 class IconBank:
     def __init__(self):
         self._big = {}                    # 키 → (큰 그림, 만든 크기)
@@ -54,10 +87,10 @@ class IconBank:
         hit = self._big.get(key)
         if hit and hit[1] >= px:
             return hit[0]
-        pm = None
+        pm = _hires(path, px)
         try:
-            ic = resolve_icon({"name": name, "path": path}) if path else None
-            if ic is not None:
+            ic = resolve_icon({"name": name, "path": path}) if (path and pm is None) else None
+            if pm is None and ic is not None:
                 pm = ic.pixmap(QSize(px, px))
                 if pm.isNull():
                     pm = None

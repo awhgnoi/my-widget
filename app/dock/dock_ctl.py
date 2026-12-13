@@ -16,6 +16,7 @@ import anim
 import dock_model as M
 import dock_store as S
 import dock_win as W
+import media
 import todo_store
 import ui_style as UI
 from appconfig import DEFAULT_CONFIG
@@ -255,13 +256,48 @@ class DockController(QObject):
         self.last_near = time.monotonic()
         self.search_pop = SearchPopup(self, anchor, self.search_find, self.search_launch, on_closed=lambda: self._editor_closed("search", token))
 
-    @staticmethod
-    def search_find(q):
+    # 시작 메뉴에 바로가기가 없는 윈도우 기본 프로그램: (이름, 실행 대상, 영어 이름·줄임말)
+    SYSTEM_APPS = (
+        ("메모장", "notepad.exe", ("notepad", "memo", "text")),
+        ("제어판", "control.exe", ("control panel", "control", "panel")),
+        ("설정", "ms-settings:", ("settings", "setting", "config")),
+        ("계산기", "calc.exe", ("calculator", "calc")),
+        ("그림판", "mspaint.exe", ("paint", "mspaint", "draw")),
+        ("작업 관리자", "taskmgr.exe", ("task manager", "taskmgr", "task")),
+        ("파일 탐색기", "explorer.exe", ("explorer", "file", "folder")),
+        ("명령 프롬프트", "cmd.exe", ("command prompt", "cmd", "console", "terminal")),
+        ("레지스트리 편집기", "regedit.exe", ("registry", "regedit")),
+        ("장치 관리자", "devmgmt.msc", ("device manager", "devmgmt", "device")),
+        ("디스크 관리", "diskmgmt.msc", ("disk management", "diskmgmt", "disk")),
+        ("서비스", "services.msc", ("services", "service")),
+        ("시스템 정보", "msinfo32.exe", ("system information", "msinfo", "info")),
+        ("리소스 모니터", "resmon.exe", ("resource monitor", "resmon", "resource")),
+        ("캡처 도구", "snippingtool.exe", ("snipping tool", "snip", "capture", "screenshot")),
+        ("문자표", "charmap.exe", ("character map", "charmap", "char")),
+        ("화상 키보드", "osk.exe", ("on-screen keyboard", "osk", "keyboard")),
+        ("돋보기", "magnify.exe", ("magnifier", "magnify", "zoom")),
+        ("원격 데스크톱 연결", "mstsc.exe", ("remote desktop", "mstsc", "remote")),
+        ("Windows 정보", "winver.exe", ("winver", "version", "about windows")),
+    )
+
+    @classmethod
+    def search_find(cls, q):
+        """시작 메뉴·바탕화면 바로가기 + 윈도우 기본 프로그램(메모장·제어판 등)을 이름·영어 이름의 앞부분으로 찾아요. 'me' → memo → 메모장 처럼 앞부분만 쳐도 떠요."""
         from common import search_shortcuts
-        ql = q.lower()
-        hits = search_shortcuts(q, limit=100000)
-        hits.sort(key=lambda h: (not h[0].lower().startswith(ql), len(h[0]), h[0].lower()))     # 앞부분이 맞는 것·짧은 이름 먼저
-        return hits[:6]
+        ql = q.strip().lower()
+        if not ql:
+            return []
+        hits = [(n, p, 0 if n.lower().startswith(ql) else 1) for n, p in search_shortcuts(q, limit=100000)]
+        have = {n.lower() for n, _p, _r in hits}
+        for name, target, aliases in cls.SYSTEM_APPS:
+            if name.lower() in have:                              # 같은 이름의 바로가기가 이미 있으면 그걸 써요
+                continue
+            if name.lower().startswith(ql) or any(a.startswith(ql) for a in aliases):
+                hits.append((name, target, 0))
+            elif ql in name.lower() or any(ql in a for a in aliases):
+                hits.append((name, target, 1))
+        hits.sort(key=lambda h: (h[2], len(h[0]), h[0].lower()))     # 앞부분이 맞는 것 먼저, 그다음 짧은 이름 순
+        return [(n, p) for n, p, _r in hits[:8]]
 
     def search_launch(self, path):
         self.note(f"검색창에서 실행: {path}")
@@ -330,13 +366,32 @@ class DockController(QObject):
         h = getattr(self.main, "hovers", {}).get("bt")
         return bool(h is not None and h.on)
 
+    def _weather_now(self):
+        """위젯이 이미 받아 둔 현재 날씨 (기온, 상태). 아직 못 받았으면 None."""
+        try:
+            places = self.main.cfg.get("places") or []
+            if not places:
+                return None
+            k = self.main.place_key(min(self.main.place_idx, len(places) - 1))[0]
+            d = self.main.wloader.cached(k)
+            if d and d.get("temp") is not None:
+                return (int(d["temp"]), d.get("cond"))
+        except Exception:                                        # noqa: BLE001
+            pass
+        return None
+
     def update_status(self):
         """장치 배터리 중 가장 낮은 값과 소리 상태를 상태 막대에 알려줘요."""
         levels = [d.get("battery") for d in (self.main.bt_devices or []) if isinstance(d.get("battery"), (int, float))]
         pct, muted = self.main.vstate
         self.status.set_state(int(min(levels)) if levels else None, int(pct), muted)
+        self.status.set_weather(self._weather_now())
         if self.vol_pop is not None:
             self.vol_pop.set_state(pct, muted)
+            self.vol_pop.set_apps(list(getattr(self.main, "apps_vol", []) or []))
+            if time.monotonic() - getattr(self, "_appvol_t", 0.0) > 3.0:             # 떠 있는 동안 3초마다 앱별 음량을 다시 읽어요
+                self._appvol_t = time.monotonic()
+                self.main.appvol.refresh()
         self.place_status()
 
     def _tile_global(self, name):
@@ -815,8 +870,11 @@ class DockController(QObject):
         st = self.status
         anchor = QRect(st.x() + st.sh, st.y() + st.sh, st.cw, st.ch)
         pop = VolumePopup(self, anchor, pct, muted, on_volume=lambda p: self.main.vol.set_percent(p),
-                          on_mute=lambda: self.main.vol.toggle_mute(), on_closed=lambda: self._vol_closed(pop))
+                          on_mute=lambda: self.main.vol.toggle_mute(), on_closed=lambda: self._vol_closed(pop),
+                          on_app=lambda n, p: media.set_app_volume(n, p), apps=list(getattr(self.main, "apps_vol", []) or []))
         self.vol_pop = pop
+        self._appvol_t = time.monotonic()
+        self.main.appvol.refresh()                                                   # 앱별 음량은 백그라운드로 읽어서 곧 채워져요
         self.last_near = time.monotonic()
 
     def _vol_closed(self, pop):

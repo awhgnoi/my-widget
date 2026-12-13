@@ -662,6 +662,78 @@ def forget_targets():
     _TARGETS.clear()
 
 
+# ───────────────────────── 큰 아이콘 읽기 (독 아이콘을 또렷하게) ─────────────────────────
+def extract_icon(path, index, px):
+    """프로그램·아이콘 파일 안의 아이콘을 px 크기로 직접 읽어요 (최대 256). 윈도우가 아니거나 실패하면 None.
+    보통 파일 아이콘 호출은 32~48 크기만 주는데, 이쪽은 파일에 들어 있는 큰 그림(256)을 그대로 꺼내서 독에서 키워도 덜 흐려져요."""
+    if not IS_WIN or not path:
+        return None
+    a = _api()
+    ct, wt = a.ct, a.wt
+    u, g = a.user32, a.gdi32
+    h = None
+    try:
+        class ICONINFO(ct.Structure):
+            _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD), ("hbmMask", ct.c_void_p), ("hbmColor", ct.c_void_p)]
+
+        class BITMAP(ct.Structure):
+            _fields_ = [("bmType", ct.c_long), ("bmWidth", ct.c_long), ("bmHeight", ct.c_long), ("bmWidthBytes", ct.c_long),
+                        ("bmPlanes", wt.WORD), ("bmBitsPixel", wt.WORD), ("bmBits", ct.c_void_p)]
+
+        px = max(16, min(256, int(px)))
+        u.PrivateExtractIconsW.argtypes = [wt.LPCWSTR, ct.c_int, ct.c_int, ct.c_int, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_uint), ct.c_uint, ct.c_uint]
+        u.PrivateExtractIconsW.restype = ct.c_uint
+        u.GetIconInfo.argtypes, u.GetIconInfo.restype = [ct.c_void_p, ct.POINTER(ICONINFO)], wt.BOOL
+        u.DestroyIcon.argtypes, u.DestroyIcon.restype = [ct.c_void_p], wt.BOOL
+        g.GetObjectW.argtypes, g.GetObjectW.restype = [ct.c_void_p, ct.c_int, ct.c_void_p], ct.c_int
+        hs, ids = (ct.c_void_p * 1)(), (ct.c_uint * 1)()
+        n = u.PrivateExtractIconsW(path, int(index), px, px, hs, ids, 1, 0)
+        if n in (0, 0xFFFFFFFF) or not hs[0]:
+            return None
+        h = hs[0]
+        ii = ICONINFO()
+        if not u.GetIconInfo(h, ct.byref(ii)) or not ii.hbmColor:
+            return None
+        bm = BITMAP()
+        g.GetObjectW(ii.hbmColor, ct.sizeof(bm), ct.byref(bm))
+        w, hh = int(bm.bmWidth), int(bm.bmHeight)
+        if w < 8 or hh < 8 or w > 512 or hh > 512:
+            return None
+        dc = u.GetDC(None)
+        try:
+            def dib(bitmap):
+                bi = a.BITMAPINFO()
+                bi.bmiHeader.biSize = ct.sizeof(a.BITMAPINFOHEADER)
+                bi.bmiHeader.biWidth, bi.bmiHeader.biHeight = w, -hh
+                bi.bmiHeader.biPlanes, bi.bmiHeader.biBitCount, bi.bmiHeader.biCompression = 1, 32, 0
+                buf = (ct.c_ubyte * (w * hh * 4))()
+                if not g.GetDIBits(dc, bitmap, 0, hh, buf, ct.byref(bi), 0):
+                    return None
+                return bytearray(buf)
+            col = dib(ii.hbmColor)
+            if col is None:
+                return None
+            if not any(col[3::4]):                          # 투명도 정보가 없는 옛날 아이콘: 마스크 그림으로 투명한 곳을 정해요
+                mask = dib(ii.hbmMask) if ii.hbmMask else None
+                for i in range(0, w * hh * 4, 4):
+                    col[i + 3] = 0 if (mask is not None and mask[i] > 127) else 255
+        finally:
+            u.ReleaseDC(None, dc)
+        from PySide6.QtGui import QImage
+        raw = bytes(col)
+        img = QImage(raw, w, hh, w * 4, QImage.Format_ARGB32).copy()
+        return None if img.isNull() else img
+    except Exception as exc:                                # noqa: BLE001
+        _report("큰 아이콘 읽기", exc)
+        return None
+    finally:
+        try:
+            if h:
+                u.DestroyIcon(h)
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
 # ───────────────────────── 윈도우 키 (시작 메뉴 대신 독 검색) ─────────────────────────
 class WinTap:
     """윈도우 키 판단 부분 (윈도우 호출 없음, 그래서 시험할 수 있어요). Win+E · Win+D · Win+L 처럼 다른 키와 함께 누른 경우는 건드리지 않아요.
