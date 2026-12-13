@@ -117,6 +117,10 @@ if W.IS_WIN:
     for h in tbs:
         a = W._api()
         print(f"  창 종류 {W._text(a.user32.GetClassNameW, h, 64)} / 지금 {'보임' if a.user32.IsWindowVisible(h) else '숨겨짐'}")
+        info = W._monitor_of(a, h)
+        if info:
+            _mon, full, work = info
+            print(f"    모니터 전체 {full} / 창이 쓸 수 있는 영역(작업 영역) {work} / 아래로 비어 있는 높이 {full[3] - work[3]}px")
 print("(위젯 설정 dock.hide_taskbar 가 켜져 있으면 독이 켜진 동안 이 창들을 숨기고, 끌 때 되돌려요.)")
 
 # ───────────── (실험) 브라우저 창의 앱 식별 정보 ─────────────
