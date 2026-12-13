@@ -318,7 +318,21 @@ class Controller(QObject):
         v.pct, v.muted = self.vstate
         v.apps = self.apps_vol
 
+    def music_cmd(self, name, arg=None):
+        """음악 화면의 이전·다음·셔플·반복 명령. 재생 정보를 읽는 중이면 윈도우 미디어 세션에 직접 보내고, 아니면 미디어 키로 대신해요."""
+        if name == "local_repeat":
+            self.media.local_repeat = bool(arg)
+            self.minfo["local_repeat"] = bool(arg)
+            for v in self.views["music"]:
+                v.info["local_repeat"] = bool(arg)
+                v.update()
+        elif self.cfg.get("fetch_media", True):
+            self.media.command(name, arg)
+        elif name in ("next", "prev"):
+            media.send_media_key(media.VK_MEDIA_NEXT if name == "next" else media.VK_MEDIA_PREV)
+
     def hook_music(self, v):
+        v.on_cmd = self.music_cmd
         v.on_launch = self.launch_music
         if self.music_scope() == "system":
             v.on_volume = self.vol.set_percent
