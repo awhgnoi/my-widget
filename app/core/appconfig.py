@@ -60,17 +60,17 @@ DEFAULT_CONFIG = {
     "widgets": {},                 # 위젯별 상세 설정 (위젯 위에서 오른쪽 클릭 → 이 위젯 설정)
     "suppress": {"fullscreen": True, "maximized": False, "apps": [], "require_key": "none"},   # 작업 중 오작동 방지
     "backup_keep": 10,
-    "airpods": {"on": True, "anim": True, "spin": "once", "place": "top_center", "hold_sec": 6.0, "min_rssi": -70, "cooldown_sec": 60},   # 에어팟 팝업: 켜기, 위치, 머무는 시간, 신호 세기 기준(클수록 가까워야 함), 다시 띄우기까지 최소 간격(초)
-    "hover": {"clock": {"on": True, "w": 2, "h": 2}, "bt": {"on": True, "w": 2, "h": 3}, "dwell_ms": 120, "corner_px": 14},   # 마우스를 올리면 나타나는 팝업: 위쪽 가운데=시계, 오른쪽 아래 모서리=배터리 (w,h 는 칸 수)
-    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "win_search": True, "widget_key": True, "status_bar": True, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6,
+    "airpods": {"on": True, "anim": True, "spin": "once", "hold_sec": 6.0, "min_rssi": -70, "cooldown_sec": 60},   # 에어팟 팝업: 켜기, 머무는 시간, 신호 세기 기준(클수록 가까워야 함), 다시 띄우기까지 최소 간격(초)
+    "hover": {"bt": {"on": True, "w": 2, "h": 3}, "dwell_ms": 120, "corner_px": 14},   # 마우스를 올리면 나타나는 팝업: 오른쪽 아래 모서리=배터리 (w,h 는 칸 수)
+    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "win_search": True, "widget_key": True, "status_bar": True, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6,
              "hide_mode": "fullscreen", "wake_ms": 120, "wake_w": 900, "wake_h": 12, "show_ms": 260, "hide_ms": 200,
              "bottom_gap": 12, "offset_x": 0, "drawer_handle": "show", "preview_minimized": True,
              "status_gap": 2, "status_pad": 8, "status_right": -1, "status_bottom": -1,
              "v_anchor": "bottom", "h_anchor": "center", "drawer_dir": "auto", "drag_move": True, "clock_pct": 130, "icon_shadow": 45,
-             "win_hold_ms": 600, "bt_hold_ms": 600, "search_pos": "dock", "search_dx": 0, "search_dy": 0,
-             "status_h": "right", "status_v": "bottom", "status_always": False, "status_tray": True, "hide_tiled": True, "uncover_ms": 1000},   # 독(화면 아래 가운데 앱 막대). hide_mode: fullscreen=앞 창이 화면을 꽉 채우면 내려감 / always=항상 자동 숨김 / never=항상 보임. wake_ms·wake_w·wake_h=화면 아래에서 독을 부르는 데 머무는 시간(ms)·가로(px)·세로(px), show_ms·hide_ms=올라오고 내려가는 시간(ms), bottom_gap=기준 가장자리에서 떨어진 거리(px, 음수 가능), v_anchor=bottom/top/center, h_anchor=center/left/right, offset_x=가로 옮김(px), drawer_dir=auto/up/down(서랍·팝업이 열리는 방향), drag_move=독 판을 끌어 옮기기, clock_pct=시계 글자 크기(%), icon_shadow=아이콘 그림자 세기(0~100), win_hold_ms·bt_hold_ms=윈도우 키·` 키 길게 누르는 시간(ms), search_pos=dock/center/top·search_dx·search_dy=검색창 위치, status_h·status_v=상태 막대 기준 모서리, status_always=독이 내려가도 상태 막대는 보이기, status_tray=트레이 단추, hide_tiled=창을 나란히 붙여 화면을 채우면 숨김, uncover_ms=꽉 채운 창에서 다른 창으로 넘어갈 때 독이 올라오기까지 기다리는 시간(ms), drawer_handle: show/hover/off, preview_minimized=최소화 창도 마지막 모습으로 미리보기, status_gap·status_pad=상태 막대 칸 사이·바깥 여백, status_right·status_bottom=상태 막대의 화면 오른쪽·아래 여백(px, -1=자동으로 위젯 오른쪽 끝·독 높이에 맞춤). 그 밖: 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 검색창 열기, ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
-    "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "place": "top_center", "size_pct": 100,
-                "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "exit": "fade", "fade_ms": 600},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms), 위치, 크기(%)
+             "win_hold_ms": 600, "win_double_ms": 400, "win_open": "both", "bt_hold_ms": 600, "music_marquee": True, "music_marquee_speed": "normal", "search_pos": "dock", "search_dx": 0, "search_dy": 0,
+             "status_h": "right", "status_v": "bottom", "status_always": False, "status_tray": True, "hide_tiled": True, "uncover_ms": 1000},   # 독(화면 아래 가운데 앱 막대). hide_mode: fullscreen=앞 창이 화면을 꽉 채우면 내려감 / always=항상 자동 숨김 / never=항상 보임. wake_ms·wake_w·wake_h=화면 아래에서 독을 부르는 데 머무는 시간(ms)·가로(px)·세로(px), show_ms·hide_ms=올라오고 내려가는 시간(ms), bottom_gap=기준 가장자리에서 떨어진 거리(px, 음수 가능), v_anchor=bottom/top/center, h_anchor=center/left/right, offset_x=가로 옮김(px), drawer_dir=auto/up/down(서랍·팝업이 열리는 방향), drag_move=독 판을 끌어 옮기기, clock_pct=시계 글자 크기(%), icon_shadow=아이콘 그림자 세기(0~100), win_hold_ms·bt_hold_ms=윈도우 키·` 키 길게 누르는 시간(ms), win_double_ms=윈도우 키를 두 번 누르는 간격(ms), win_open=검색창 여는 방법 hold/double/both, music_marquee·music_marquee_speed=음악 창의 긴 제목 흐르기·속도(slow/normal/fast), search_pos=dock/center/top·search_dx·search_dy=검색창 위치, status_h·status_v=상태 막대 기준 모서리, status_always=독이 내려가도 상태 막대는 보이기, status_tray=트레이 단추, hide_tiled=창을 나란히 붙여 화면을 채우면 숨김, uncover_ms=꽉 채운 창에서 다른 창으로 넘어갈 때 독이 올라오기까지 기다리는 시간(ms), drawer_handle: show/hover/off, preview_minimized=최소화 창도 마지막 모습으로 미리보기, status_gap·status_pad=상태 막대 칸 사이·바깥 여백, status_right·status_bottom=상태 막대의 화면 오른쪽·아래 여백(px, -1=자동으로 위젯 오른쪽 끝·독 높이에 맞춤). 그 밖: 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 독 쓰기(한 번=독 나타남, 길게·두 번=검색창), ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
+    "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "size_pct": 100, "shake": True,
+                "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "fade_ms": 600},   # 알림(정시·할 일·에어팟 공통): 켜기, 머무는 시간(초), 들어오는 시간(ms), 크기(%), 들어온 뒤 떨리기, 사라지는 시간(ms). 자리는 늘 상태 막대 위 오른쪽 맞춤
 }
 
 
@@ -95,6 +95,10 @@ def migrate(cfg):
         cfg["weather_url"] = DEFAULT_CONFIG["weather_url"]                   # 예전 기본 주소는 새 주소로
     cfg.pop("blur_background", None)                                      # 배경 블러는 없앴어요
     cfg.pop("blur_strength", None)
+    for sect, keys in (("chime", ("place", "exit")), ("airpods", ("place",)), ("dock", ("stack_max",)), ("hover", ("clock",))):
+        if isinstance(cfg.get(sect), dict):                               # 4.4.0 에서 없앤 설정 (알림 위치·사라지는 방식, 창 겹침 개수, 화면 위 시계 팝업)
+            for k in keys:
+                cfg[sect].pop(k, None)
     cfg["home_set"] = "full"                                              # 간편/전체를 하나(full)로 합쳤어요
     cfg["sets"] = {"simple": False, "full": True}
     return cfg
@@ -112,11 +116,11 @@ RANGES = {
     "chime.hold_sec": (0.5, 60.0), "chime.anim_ms": (0, 5000), "chime.size_pct": (50, 250), "chime.bg_opacity": (10, 100),
     "chime.fade_ms": (100, 5000),
     "hover.dwell_ms": (0, 1500), "hover.corner_px": (4, 60),
-    "dock.size_pct": (50, 200), "dock.max_pct": (30, 100), "dock.stack_max": (1, 4), "dock.hide_sec": (0.5, 30.0), "dock.preview_ms": (0, 2000), "dock.downloads": (1, 12),
+    "dock.size_pct": (50, 200), "dock.max_pct": (30, 100), "dock.hide_sec": (0.5, 30.0), "dock.preview_ms": (0, 2000), "dock.downloads": (1, 12),
     "dock.uncover_ms": (0, 5000), "dock.wake_ms": (0, 1500), "dock.wake_w": (100, 3000), "dock.wake_h": (2, 80), "dock.show_ms": (0, 1500), "dock.hide_ms": (0, 1500),
     "dock.bottom_gap": (-600, 6000), "dock.offset_x": (-6000, 6000), "dock.clock_pct": (60, 250), "dock.icon_shadow": (0, 100),
-    "dock.win_hold_ms": (150, 3000), "dock.bt_hold_ms": (150, 3000), "dock.search_dx": (-6000, 6000), "dock.search_dy": (-6000, 6000), "dock.status_gap": (0, 40), "dock.status_pad": (0, 30), "dock.status_right": (-1, 6000), "dock.status_bottom": (-1, 6000),
-    "hover.clock.w": (1, 6), "hover.clock.h": (1, 6), "hover.bt.w": (1, 6), "hover.bt.h": (1, 6),
+    "dock.win_hold_ms": (150, 3000), "dock.win_double_ms": (150, 1000), "dock.bt_hold_ms": (150, 3000), "dock.search_dx": (-6000, 6000), "dock.search_dy": (-6000, 6000), "dock.status_gap": (0, 40), "dock.status_pad": (0, 30), "dock.status_right": (-1, 6000), "dock.status_bottom": (-1, 6000),
+    "hover.bt.w": (1, 6), "hover.bt.h": (1, 6),
 }
 
 

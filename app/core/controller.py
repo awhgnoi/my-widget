@@ -527,41 +527,50 @@ class Controller(QObject):
         names = [d["name"] for d in (self.bt_devices or []) if "airpods" in d["name"].lower()]
         return min(names, key=len) if names else "AirPods"
 
+    def notice_anchor(self):
+        """알림이 자리 잡을 기준: 독의 상태 막대 자리 (화면 좌표 사각형). 독을 안 쓰거나 상태 막대를 끄면 None (그러면 화면 오른쪽 아래에 떠요)."""
+        try:
+            d = self.dock
+            return d.status_rest_rect() if d is not None else None
+        except Exception as exc:                              # noqa: BLE001
+            print("알림 기준 자리 읽기 실패:", exc)
+            return None
+
     def show_airpods(self, reading, conf=None):
         """에어팟 팝업을 띄워요. conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
         ap = {**self.cfg.get("airpods", {}), **(conf or {})}
-        ch = self.cfg.get("chime", {})                                   # 색·투명도·사라지는 방식은 시간 알림과 같게 써요
+        ch = self.cfg.get("chime", {})                                   # 색·투명도·사라지는 시간은 시간 알림과 같게 써요
         try:
             self.ap_popup.show_reading(reading, self.airpods_name(), self.geo.screen, self.geo.scale, float(ap.get("hold_sec", 6.0)),
-                                       int(ch.get("anim_ms", 350)), ap.get("place", "top_center"), int(ch.get("size_pct", 100)),
+                                       int(ch.get("anim_ms", 350)), int(ch.get("size_pct", 100)),
                                        ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
-                                       ch.get("exit", "fade"), int(ch.get("fade_ms", 600)), bool(ap.get("anim", True)), ap.get("spin", "once"))
+                                       int(ch.get("fade_ms", 600)), bool(ap.get("anim", True)), ap.get("spin", "once"),
+                                       anchor=self.notice_anchor(), shake=bool(ch.get("shake", True)))
         except Exception as exc:                              # noqa: BLE001
             print("에어팟 팝업 표시 실패:", exc)
 
     def show_todo_alert(self, items, now=None):
-        """시간이 된 할 일을 시계 알림 자리에 띄워요 (여러 개면 첫 번째 + '외 n건')."""
+        """시간이 된 할 일을 알림 자리(상태 막대 위)에 띄워요 (여러 개면 첫 번째 + '외 n건')."""
         ch = self.cfg.get("chime", {})
         try:
             self.todo_alert.show_todo(now or datetime.now(), items[0]["text"].split("\n")[0], len(items), self.geo.screen, self.geo.scale,
                                       float(ch.get("hold_sec", 5.0)), int(ch.get("anim_ms", 350)), self.cfg.get("clock_24h", False),
-                                      ch.get("place", "top_center"), int(ch.get("size_pct", 100)),
+                                      int(ch.get("size_pct", 100)),
                                       bg=ch.get("bg_color", ""), fg=ch.get("text_color", ""), opacity=int(ch.get("bg_opacity", 94)),
-                                      exit_mode=ch.get("exit", "fade"), fade_ms=int(ch.get("fade_ms", 600)))
+                                      fade_ms=int(ch.get("fade_ms", 600)), anchor=self.notice_anchor(), shake=bool(ch.get("shake", True)))
         except Exception as exc:                              # noqa: BLE001
             print("할 일 알림 표시 실패:", exc)
 
-    def show_chime(self, now=None, hold=None, anim=None, place=None, size=None, conf=None, title="정시 알림"):
-        """알림을 띄워요. hold·anim·place·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
+    def show_chime(self, now=None, hold=None, anim=None, size=None, conf=None, title="정시 알림"):
+        """알림을 띄워요. hold·anim·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
         ch = {**self.cfg.get("chime", {}), **(conf or {})}
         try:
             hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
             anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
-            place = ch.get("place", "top_center") if place is None else place
             size = int(ch.get("size_pct", 100)) if size is None else int(size)
-            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), place, size,
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), size,
                                title, ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
-                               ch.get("exit", "fade"), int(ch.get("fade_ms", 600)))
+                               int(ch.get("fade_ms", 600)), anchor=self.notice_anchor(), shake=bool(ch.get("shake", True)))
         except Exception as exc:                              # noqa: BLE001
             print("정시 알림 표시 실패:", exc)
 
