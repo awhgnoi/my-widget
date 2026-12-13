@@ -80,7 +80,8 @@ class DockController(QObject):
         self.main = main
         self._err_t = 0.0
         self.bank = IconBank()
-        self.dpr, self.ue, self.u_base = 1.0, 1.0, 1.3
+        self.dpr, self.ue, self.u_base = 1.0, 1.0, 1.0
+        self.max_pct, self._notes = 70.0, 0
         self.vis, self.vis_target, self.covering = 0.0, False, False
         self.drawer_t, self.drawer_open, self.drawer_pinned = 0.0, False, False
         self.last_near = time.monotonic()
@@ -142,7 +143,11 @@ class DockController(QObject):
         """설정(크기·겹침 수 등)이나 모니터·배율이 바뀌었을 때."""
         c = self.conf()
         self.dpr = max(1.0, float(self.main.geo.screen.devicePixelRatio()))
-        self.u_base = 1.3 * float(self.main.geo.scale) * float(c["size_pct"]) / 100.0
+        self.u_base = float(self.main.geo.scale) * float(c["size_pct"]) / 100.0       # 위젯 배율 × 크기(%): 배율 133% 에서 아이콘 한 칸 = 54 × 1.33 px
+        try:
+            self.max_pct = float(c.get("max_pct", 70))
+        except (TypeError, ValueError):
+            self.max_pct = 70.0
         self.view.stack_max = int(c["stack_max"])
         self.bank.clear()
         self.relayout()
@@ -150,7 +155,7 @@ class DockController(QObject):
 
     def relayout(self):
         v = self.view
-        k = M.fit_scale(M.max_width(v.n_pinned, v.n_run, self.u_base), self.screen_rect().width())
+        k = M.fit_scale(M.max_width(v.n_pinned, v.n_run, self.u_base), self.screen_rect().width(), max_pct=self.max_pct)
         ue = self.u_base * k
         if abs(ue - self.ue) > 1e-4:
             self.ue = ue
@@ -221,6 +226,12 @@ class DockController(QObject):
         w = max(200, round(900 * s))
         return QRect(sg.center().x() - w // 2, sg.bottom() - 11, w, 12).contains(pos)
 
+    def note(self, text):
+        """독이 올라오거나 내려간 이유, 앞 창 판정이 바뀐 일을 widget.log 에 한 줄 남겨요 (나중에 원인을 찾을 수 있게). 많이 쌓이지 않게 300줄까지만."""
+        if self._notes < 300:
+            self._notes += 1
+            print("독:", text)
+
     def _near(self, pos):
         """마우스가 독·팝업 위에 있거나, 독을 쓰는 중인가 (그동안은 자동으로 숨지 않아요)."""
         if self.drag or self.ext or self.in_menu or self.memo_pop or self.calc_pop:
@@ -244,22 +255,28 @@ class DockController(QObject):
         c = self.conf()
         can_hide = bool(c["autohide"]) or self.covering
         want = self.vis_target
+        why = ""
         if not can_hide:
             want = True
+            why = "자동 숨김이 꺼져 있고 앞 창이 화면을 꽉 채우지 않아서"
         elif self.main.shown:
             want = False                                       # 위젯 판이 열려 있는 동안은 내려가 있어요
+            why = "위젯 판이 열려서"
         elif self.vis_target:
             if not near and now - self.last_near >= float(c["hide_sec"]):
                 want = False
+                why = ("앞 창이 화면을 꽉 채웠고 " if self.covering else "자동 숨김이 켜져 있고 ") + f"마우스가 {float(c['hide_sec']):g}초 넘게 독 밖에 있어서"
         elif self._in_wake(pos):
             if self.wake_since is None:
                 self.wake_since = now
             if now - self.wake_since >= 0.12:
                 want, self.last_near = True, now
+                why = "마우스가 화면 아래 가운데에 머물러서"
         else:
             self.wake_since = None
         if want != self.vis_target:
             self.wake_since = None
+            self.note(("올라옴: " if want else "내려감: ") + why)
             self.set_visible(want)
         if not near and not self.drag and self.view.press is None and self.view.hover is not None and self.vis_target:
             self.view._set_hover(None)
@@ -267,9 +284,11 @@ class DockController(QObject):
     @safe
     def state(self):
         """앞에 있는 창이 화면을 꽉 채웠는지 (그러면 독은 내려갈 수 있는 상태)."""
-        cov = W.fg_covering(int(self.view.winId()) if self.view.isVisible() else 0)
+        dock_hwnd = int(self.view.winId()) if self.view.isVisible() else 0
+        cov = W.fg_covering(dock_hwnd)
         if cov != self.covering:
             self.covering = cov
+            self.note(f"앞 창 판정이 '{'화면을 꽉 채움' if cov else '화면을 꽉 채우지 않음'}'으로 바뀜 ({W.describe_fg(W.fg_info(dock_hwnd))})")
             if cov:
                 self.last_near = time.monotonic() - 999.0     # 마우스가 독 위에 있지 않으면 바로 내려가요
 

@@ -1,6 +1,7 @@
 """독이 윈도우에 직접 묻고 시키는 일 (열린 창 목록, 앞으로 가져오기, 닫기, 창 사진, 프로그램 실행, 다운로드 폴더).
 윈도우가 아니면 모두 '해당 없음'(빈 목록·False)으로 처리해요. 호출 하나하나는 실패해도 독이 멈추지 않게 try 로 감싸 있어요.
 이 파일의 윈도우 호출은 리눅스 시험 환경에서는 실제로 돌려 볼 수 없어서, 윈도우에서 맞게 동작하는지는 '확인 불가'예요 (tools\\dock_diag.bat 로 확인해요)."""
+import ntpath
 import os
 import shutil
 import sys
@@ -183,36 +184,77 @@ def foreground_hwnd():
         return 0
 
 
-def fg_covering(dock_hwnd=0):
-    """앞에 있는 창이 독이 있는 모니터를 꽉 채웠는가 (최대화 또는 전체 화면). 바탕화면·작업 표시줄·이 위젯 자신은 제외해요."""
+_err_seen = set()
+
+
+def _report(where, exc):
+    """같은 오류는 한 번만 widget.log 에 남겨요 (조용히 삼켜서 원인을 못 찾는 일이 없게)."""
+    key = (where, type(exc).__name__, str(exc)[:80])
+    if key not in _err_seen and len(_err_seen) < 20:
+        _err_seen.add(key)
+        print(f"독: {where} 읽기 오류:", exc)
+
+
+def fg_info(dock_hwnd=0, with_exe=True):
+    """앞에 있는 창이 어떤 창인지 (판정·기록·진단용). 창 제목은 담지 않아요. 못 읽으면 {}.
+    {'hwnd','cls','exe','zoomed','rect'(왼쪽,위,오른쪽,아래),'monitor'(같은 모양 또는 None),'same_monitor'(독과 같은 모니터),
+     'mine'(이 위젯 자신의 창),'shell'(바탕화면·작업 표시줄 같은 셸 창)}"""
     if not IS_WIN:
-        return False
+        return {}
     try:
         a = _api()
         fg = a.user32.GetForegroundWindow()
-        if not fg or (dock_hwnd and int(fg) == int(dock_hwnd)):
-            return False
+        if not fg:
+            return {}
         pid = a.wt.DWORD(0)
         a.user32.GetWindowThreadProcessId(fg, a.ct.byref(pid))
-        if pid.value == os.getpid():
-            return False
-        if _text(a.user32.GetClassNameW, fg, 256).lower() in SHELL_CLASSES:
-            return False
+        cls = _text(a.user32.GetClassNameW, fg, 256)
         mon = a.user32.MonitorFromWindow(fg, 2)
-        if dock_hwnd and a.user32.MonitorFromWindow(dock_hwnd, 2) != mon:
-            return False                                    # 다른 모니터의 최대화 창은 이 독과 상관없어요
-        if a.user32.IsZoomed(fg):
-            return True
         rect = a.RECT()
         a.user32.GetWindowRect(fg, a.ct.byref(rect))
+        mrect = None
         mi = a.MONITORINFO()
         mi.cbSize = a.ct.sizeof(a.MONITORINFO)
         if mon and a.user32.GetMonitorInfoW(mon, a.ct.byref(mi)):
             m = mi.rcMonitor
-            return rect.left <= m.left and rect.top <= m.top and rect.right >= m.right and rect.bottom >= m.bottom
-    except Exception:                                       # noqa: BLE001
-        pass
-    return False
+            mrect = (m.left, m.top, m.right, m.bottom)
+        return {"hwnd": int(fg), "cls": cls, "exe": _exe_of_pid(a, pid.value) if with_exe else "",
+                "zoomed": bool(a.user32.IsZoomed(fg)), "rect": (rect.left, rect.top, rect.right, rect.bottom), "monitor": mrect,
+                "same_monitor": (not dock_hwnd) or a.user32.MonitorFromWindow(dock_hwnd, 2) == mon,
+                "mine": pid.value == os.getpid(), "shell": cls.lower() in SHELL_CLASSES}
+    except Exception as exc:                                # noqa: BLE001
+        _report("앞 창 정보", exc)
+        return {}
+
+
+def covering_from(info, dock_hwnd=0):
+    """fg_info 결과로 '앞 창이 독이 있는 모니터를 꽉 채웠는가'를 정해요 (최대화이거나, 창이 모니터 전체를 덮을 때).
+    이 위젯 자신의 창·바탕화면·작업 표시줄·다른 모니터의 창은 제외해요."""
+    if not info or (dock_hwnd and info["hwnd"] == int(dock_hwnd)) or info["mine"] or info["shell"] or not info["same_monitor"]:
+        return False
+    if info["zoomed"]:
+        return True
+    r, m = info["rect"], info["monitor"]
+    return bool(m) and r[0] <= m[0] and r[1] <= m[1] and r[2] >= m[2] and r[3] >= m[3]
+
+
+def fg_covering(dock_hwnd=0):
+    """앞에 있는 창이 독이 있는 모니터를 꽉 채웠는가 (최대화 또는 전체 화면). 바탕화면·작업 표시줄·이 위젯 자신은 제외해요."""
+    if not IS_WIN:
+        return False
+    return covering_from(fg_info(dock_hwnd, with_exe=False), dock_hwnd)
+
+
+def describe_fg(info):
+    """fg_info 결과를 한 줄 글로 (widget.log·진단 출력용)."""
+    if not info:
+        return "앞 창 정보를 읽지 못함"
+    r, m = info["rect"], info["monitor"]
+    mon = f"{m[0]},{m[1]}~{m[2]},{m[3]}" if m else "읽지 못함"
+    why = [n for n, on in (("이 위젯 자신의 창", info["mine"]), ("바탕화면·작업 표시줄 같은 셸 창", info["shell"]),
+                           ("독과 다른 모니터", not info["same_monitor"])) if on]
+    return (f"{ntpath.basename(info['exe']) or '(실행 파일 이름 없음)'} / 창 종류 {info['cls']} / 최대화 {'예' if info['zoomed'] else '아니오'}"
+            f" / 창 {r[0]},{r[1]}~{r[2]},{r[3]} / 모니터 {mon}" + (" / 판정에서 제외: " + ", ".join(why) if why else ""))
 
 
 def activate(hwnd):

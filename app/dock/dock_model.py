@@ -283,9 +283,10 @@ def max_width(n_pinned, n_run, u, base=IC):
     return best
 
 
-def fit_scale(width, screen_w, edge=10):
-    """독 전체가 화면 가로 안에 들어오도록 줄이는 배율 (1 이하)."""
+def fit_scale(width, screen_w, edge=10, max_pct=100):
+    """독 전체가 화면 가로 안에 들어오도록 줄이는 배율 (1 이하). max_pct = 화면 가로에서 독이 차지해도 되는 최대 비율(%)."""
     avail = max(100.0, screen_w - 2 * edge)
+    avail = min(avail, max(100.0, screen_w * max(30.0, min(100.0, float(max_pct))) / 100.0))
     return min(1.0, avail / max(1.0, width))
 
 

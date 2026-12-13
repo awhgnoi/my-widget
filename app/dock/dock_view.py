@@ -19,13 +19,13 @@ TILE_KEYS = ("dl", "memo", "calc", "clock")
 
 def palette():
     if T.dark:
-        return {"pill": QColor(40, 40, 52, 200), "border": QColor(255, 255, 255, 46), "hi": QColor(255, 255, 255, 22),
+        return {"pill": QColor(40, 40, 52, 222), "border": QColor(255, 255, 255, 46), "hi": QColor(255, 255, 255, 22),
                 "tile": QColor(255, 255, 255, 26), "tile_hot": QColor(255, 255, 255, 54), "tile_edge": QColor(255, 255, 255, 30),
                 "text": QColor("#ffffff"), "sub": QColor("#c9cbd6"), "sep": QColor(255, 255, 255, 56), "dot": QColor(255, 255, 255, 225),
                 "tab": QColor(40, 40, 52, 170), "tab_hot": QColor(70, 70, 90, 215), "chev": QColor(255, 255, 255, 215),
                 "popup": QColor(36, 37, 48, 236), "popup_edge": QColor(255, 255, 255, 38), "card": QColor(255, 255, 255, 22),
                 "card_hot": QColor(255, 255, 255, 40), "accent": QColor("#0a84ff"), "danger": QColor("#c42b1c"), "warn": QColor("#fca5a5")}
-    return {"pill": QColor(250, 248, 245, 214), "border": QColor(255, 255, 255, 210), "hi": QColor(255, 255, 255, 120),
+    return {"pill": QColor(250, 248, 245, 232), "border": QColor(255, 255, 255, 210), "hi": QColor(255, 255, 255, 120),
             "tile": QColor(0, 0, 0, 16), "tile_hot": QColor(0, 0, 0, 36), "tile_edge": QColor(0, 0, 0, 20),
             "text": QColor("#111827"), "sub": QColor("#6b7280"), "sep": QColor(0, 0, 0, 50), "dot": QColor(0, 0, 0, 170),
             "tab": QColor(250, 248, 245, 190), "tab_hot": QColor(255, 255, 255, 235), "chev": QColor(0, 0, 0, 170),
