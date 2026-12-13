@@ -3,6 +3,7 @@ import asyncio
 import queue
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QObject, Signal
 
@@ -25,8 +26,62 @@ class MediaPoller(QObject):
     """윈도우가 알고 있는 '지금 재생 중인 미디어'(제목, 가수, 앨범 그림)를 주기적으로 읽어요."""
     info = Signal(object)
 
+    def __init__(self):
+        super().__init__()
+        self.cmds = queue.Queue()                 # 화면에서 온 명령 (이름, 값)
+        self.local_repeat = False                 # 한 곡 반복을 위젯이 직접 처리할지 (앱이 반복 설정을 지원하지 않을 때)
+
+    def command(self, name, arg=None):
+        """다음·이전·셔플·반복 명령을 넣어요. 재생 정보를 읽는 쪽 스레드가 곧 처리해요."""
+        self.cmds.put((name, arg))
+
     def start(self):
         threading.Thread(target=lambda: asyncio.run(self._loop()), daemon=True).start()
+
+    @staticmethod
+    async def run_command(session, name, arg=None):
+        """윈도우 미디어 세션에 직접 명령해요. 앱이 받아들이면 True. 안 받아들이거나 오류면 False (호출한 쪽이 대신 방법을 써요)."""
+        if session is None:
+            return False
+        try:
+            if name == "next":
+                return bool(await session.try_skip_next_async())
+            if name == "prev":
+                return bool(await session.try_skip_previous_async())
+            if name == "shuffle":
+                return bool(await session.try_change_shuffle_active_async(bool(arg)))
+            if name == "repeat":
+                from winrt.windows.media import MediaPlaybackAutoRepeatMode as R
+                return bool(await session.try_change_auto_repeat_mode_async({"off": R.NONE, "one": R.TRACK, "all": R.LIST}[arg]))
+            if name == "seek0":
+                return bool(await session.try_change_playback_position_async(0))
+        except Exception as exc:                                  # noqa: BLE001
+            print("미디어 명령 실패:", name, exc)
+        return False
+
+    async def _drain(self, session):
+        while not self.cmds.empty():
+            name, arg = self.cmds.get()
+            ok = await self.run_command(session, name, arg)
+            print(f"음악 명령 {name}{'' if arg is None else ' ' + str(arg)}: {'받아들임' if ok else '앱이 받아들이지 않음'}")
+            if not ok and name in ("next", "prev"):
+                send_media_key(VK_MEDIA_NEXT if name == "next" else VK_MEDIA_PREV)      # 대신 키보드 미디어 키
+
+    @staticmethod
+    def modes(session):
+        """앱이 알려 주는 셔플·반복 상태: {"can_shuffle","can_repeat","shuffle"(True/False/None),"repeat"("off"/"one"/"all"/None)}. 읽지 못하면 빈 값."""
+        out = {"can_shuffle": False, "can_repeat": False, "shuffle": None, "repeat": None}
+        try:
+            pb = session.get_playback_info()
+            ctl = pb.controls
+            out["can_shuffle"], out["can_repeat"] = bool(ctl.is_shuffle_enabled), bool(ctl.is_repeat_enabled)
+            sh = pb.is_shuffle_active
+            out["shuffle"] = None if sh is None else bool(sh)
+            ar = pb.auto_repeat_mode
+            out["repeat"] = None if ar is None else {0: "off", 1: "one", 2: "all"}.get(int(ar))
+        except Exception:                                         # noqa: BLE001
+            pass
+        return out
 
     async def _loop(self):
         try:
@@ -39,6 +94,7 @@ class MediaPoller(QObject):
             return
         manager, last_key = None, None
         retry, last_hash = 0, None
+        session, last_seek = None, 0.0
         while True:
             try:
                 if manager is None:
@@ -58,6 +114,10 @@ class MediaPoller(QObject):
                     except Exception:
                         pass
                     out.update(self._timeline(session, playing))
+                    out.update(self.modes(session))
+                    if self.local_repeat and playing and out.get("dur") and out["dur"] - out["pos"] <= 1.6 and time.monotonic() - last_seek > 6.0:
+                        last_seek = time.monotonic()                          # 곡 끝이 가까우면 처음으로 되돌려요 (한 곡 반복)
+                        await self.run_command(session, "seek0")
                     if key != last_key:                       # 곡이 바뀜: 그림을 읽고, 윈도우가 그림을 늦게 바꾸는 경우를 위해 몇 번 더 확인
                         last_key, retry = key, 4
                         data = await self._thumbnail(props)
@@ -74,7 +134,11 @@ class MediaPoller(QObject):
             except Exception as exc:
                 print("음악 정보 읽기 실패:", exc)
                 manager = None
-            await asyncio.sleep(1.5)
+            for _ in range(5 if self.local_repeat else 15):              # 한 곡 반복 중에는 더 자주 확인해요
+                await asyncio.sleep(0.1)
+                if not self.cmds.empty():
+                    await self._drain(session)
+                    break
 
     @staticmethod
     def _timeline(session, playing):
