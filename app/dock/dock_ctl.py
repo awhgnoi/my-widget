@@ -82,6 +82,7 @@ class DockController(QObject):
         self.bank = IconBank()
         self.dpr, self.ue, self.u_base = 1.0, 1.0, 1.0
         self.max_pct, self._notes = 70.0, 0
+        self.tb_hidden = False                    # 이 독이 윈도우 작업 표시줄을 숨기고 있는가
         self.vis, self.vis_target, self.covering = 0.0, False, False
         self.drawer_t, self.drawer_open, self.drawer_pinned = 0.0, False, False
         self.last_near = time.monotonic()
@@ -116,7 +117,7 @@ class DockController(QObject):
         self.leave_t = QTimer(self, singleShot=True, interval=140)
         self.leave_t.timeout.connect(self._leave_fire)
         self.timers = []
-        for ms, fn in ((100, self.poll), (1000, self.regroup), (250, self.state)):
+        for ms, fn in ((100, self.poll), (1000, self.regroup), (250, self.state), (2000, self.taskbar_tick)):
             t = QTimer(self, interval=ms)
             t.timeout.connect(fn)
             t.start()
@@ -137,7 +138,34 @@ class DockController(QObject):
         return c
 
     def screen_rect(self):
-        return self.main.geo.screen.availableGeometry()
+        scr = self.main.geo.screen
+        return scr.geometry() if self.tb_hidden else scr.availableGeometry()      # 작업 표시줄이 없으면 화면 맨 아래까지
+
+    def apply_taskbar(self, restore_if_off=False):
+        """설정 dock.hide_taskbar(기본 켜짐)에 맞춰 윈도우 작업 표시줄을 숨기거나 되돌려요. 숨겼다면 True.
+        숨기는 것은 독이 켜져 있는 동안만이에요. 독을 끄거나 위젯을 끝내면 shutdown 에서 되돌려요."""
+        want = bool(self.conf().get("hide_taskbar", True)) and W.IS_WIN
+        wins = W.taskbar_windows() if want else []
+        if want and wins:
+            n = W.set_taskbar_visible(False)
+            if n:
+                self.note(f"작업 표시줄 숨김 ({n}개)")
+            hidden = True
+        else:
+            hidden = False
+            if self.tb_hidden or restore_if_off:
+                n = W.set_taskbar_visible(True)
+                if n:
+                    self.note(f"작업 표시줄 되돌림 ({n}개)")
+        if hidden != self.tb_hidden:
+            self.tb_hidden = hidden
+            self.relayout()
+        return hidden
+
+    def taskbar_tick(self):
+        """탐색기가 다시 시작되거나 윈도우가 작업 표시줄을 다시 띄우면 2초 안에 다시 숨겨요."""
+        if self.tb_hidden or self.conf().get("hide_taskbar", True):
+            self.apply_taskbar()
 
     def apply_config(self):
         """설정(크기·겹침 수 등)이나 모니터·배율이 바뀌었을 때."""
@@ -149,6 +177,7 @@ class DockController(QObject):
         except (TypeError, ValueError):
             self.max_pct = 70.0
         self.view.stack_max = int(c["stack_max"])
+        self.apply_taskbar(restore_if_off=True)
         self.bank.clear()
         self.relayout()
         self.view.update()
@@ -872,6 +901,10 @@ class DockController(QObject):
     def shutdown(self):
         for t in self.timers + [self.hover_t, self.leave_t]:
             t.stop()
+        if self.tb_hidden:                                 # 끝낼 때는 항상 작업 표시줄을 되돌려요
+            self.tb_hidden = False
+            n = W.set_taskbar_visible(True)
+            self.note(f"작업 표시줄 되돌림 ({n}개, 독 끝냄)")
         self.vis_anim.stop()
         self.drawer_anim.stop()
         self.thumbs.gen += 1

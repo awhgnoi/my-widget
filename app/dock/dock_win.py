@@ -1,6 +1,7 @@
 """독이 윈도우에 직접 묻고 시키는 일 (열린 창 목록, 앞으로 가져오기, 닫기, 창 사진, 프로그램 실행, 다운로드 폴더).
 윈도우가 아니면 모두 '해당 없음'(빈 목록·False)으로 처리해요. 호출 하나하나는 실패해도 독이 멈추지 않게 try 로 감싸 있어요.
 이 파일의 윈도우 호출은 리눅스 시험 환경에서는 실제로 돌려 볼 수 없어서, 윈도우에서 맞게 동작하는지는 '확인 불가'예요 (tools\\dock_diag.bat 로 확인해요)."""
+import atexit
 import ntpath
 import os
 import shutil
@@ -15,6 +16,8 @@ IGNORE_EXES = {"applicationframehost.exe", "textinputhost.exe", "searchhost.exe"
                "shellexperiencehost.exe", "lockapp.exe"}
 GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, GW_OWNER = -20, 0x80, 0x40000, 4
 SW_RESTORE, SW_SHOWMINNOACTIVE = 9, 7
+SW_HIDE, SW_SHOWNA = 0, 8
+TASKBAR_CLASSES = ("shell_traywnd", "shell_secondarytraywnd")      # 주 모니터·다른 모니터의 작업 표시줄 창 종류
 WM_CLOSE = 0x0010
 PW_RENDERFULLCONTENT = 2
 DWMWA_CLOAKED = 14
@@ -296,6 +299,58 @@ def close_window(hwnd):
         return bool(_api().user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
     except Exception:                                       # noqa: BLE001
         return False
+
+
+# ───────────── 작업 표시줄 숨기기·되돌리기 ─────────────
+_tb_atexit = []
+
+
+def taskbar_windows():
+    """작업 표시줄 창들의 핸들 (주 모니터 + 다른 모니터). 윈도우가 아니거나 못 찾으면 []."""
+    if not IS_WIN:
+        return []
+    try:
+        a = _api()
+        found = []
+
+        def cb(hwnd, _lp):
+            try:
+                if _text(a.user32.GetClassNameW, hwnd, 64).lower() in TASKBAR_CLASSES:
+                    found.append(hwnd)
+            except Exception:                               # noqa: BLE001
+                pass
+            return True
+        a.user32.EnumWindows(a.WNDENUMPROC(cb), None)
+        return found
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 표시줄 찾기", exc)
+        return []
+
+
+def set_taskbar_visible(visible):
+    """작업 표시줄을 보이게(True)/안 보이게(False) 해요. 바뀐 창의 개수를 돌려줘요.
+    보일 때는 'SW_SHOWNA'(앞으로 나서지 않고 보이기)를 써서 지금 쓰던 창의 입력을 뺏지 않아요.
+    숨길 때는 프로그램이 갑자기 꺼져도 되돌리도록 종료 때 한 번 더 보이게 하는 장치를 달아요."""
+    if not IS_WIN:
+        return 0
+    try:
+        a = _api()
+        changed = 0
+        for h in taskbar_windows():
+            shown = bool(a.user32.IsWindowVisible(h))
+            if visible and not shown:
+                a.user32.ShowWindow(h, SW_SHOWNA)
+                changed += 1
+            elif not visible and shown:
+                a.user32.ShowWindow(h, SW_HIDE)
+                changed += 1
+        if not visible and not _tb_atexit:
+            _tb_atexit.append(True)
+            atexit.register(set_taskbar_visible, True)
+        return changed
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 표시줄 숨기기", exc)
+        return 0
 
 
 def capture(hwnd, max_w=360):
