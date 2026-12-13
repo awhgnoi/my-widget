@@ -3,11 +3,12 @@ import threading
 from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout,
                                QWidget)
 
 import geo
 import ui_style as UI
+import weather
 from common import open_target
 
 
@@ -114,6 +115,17 @@ class PlacesTab(QWidget):
         self.purl.setPlaceholderText("선택: 이 장소만 따로 열 주소 (비우면 위 주소)")
         self.purl.textEdited.connect(self.on_purl)
         wf.addRow("선택한 장소의 주소", self.purl)
+        self.wmodel = QComboBox()
+        for m, name in weather.MODELS:
+            self.wmodel.addItem(name, m)
+        self.wmodel.setCurrentIndex(max(0, self.wmodel.findData(cfg.get("weather_model", ""))))
+        wf.addRow("예보 모델 (Open-Meteo)", self.wmodel)
+        self.wkey = QLineEdit(cfg.get("weather_kma_key", ""))
+        self.wkey.setEchoMode(QLineEdit.Password)
+        self.wkey.setPlaceholderText("선택: 기상청 초단기실황 인증키 (공공데이터포털 data.go.kr)")
+        wf.addRow("기상청 인증키", self.wkey)
+        wf.addRow("", UI.hint("인증키를 넣으면 '현재' 기온·습도·바람·비/눈이 기상청 관측값(네이버 날씨와 같은 기준)이 돼요. 시간별·일별 예보는 Open-Meteo 그대로예요. "
+                              "weather.com 은 무료 공개 API가 없어서 쓰지 못해요. 인증키는 이 PC의 설정에만 저장되고 내보내기·GitHub 에는 들어가지 않아요."))
         host3 = QWidget()
         host3.setLayout(wf)
         lay.addWidget(host3)

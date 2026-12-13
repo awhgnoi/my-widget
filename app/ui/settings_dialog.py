@@ -93,6 +93,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         tabs = QTabWidget()
         tabs.addTab(scrolled(self.tab_general(cfg)), "일반")
         tabs.addTab(scrolled(self.tab_pos(cfg)), "위치·크기")
+        tabs.addTab(scrolled(self.tab_dock(cfg)), "독")
         tabs.addTab(scrolled(self.places_tab), "날씨 장소")
         tabs.addTab(scrolled(self.cals_tab), "캘린더")
         tabs.addTab(scrolled(self.apps_tab), "연결·앱")
@@ -120,7 +121,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.live.timeout.connect(self.live_apply)
         if cfg.get("auto_update") and str(cfg.get("update_repo") or "").strip():                      # 저장소가 적혀 있으면 열 때 새 버전이 있는지 한 번 확인해요
             QTimer.singleShot(600, self.peek_update)
-        for i in range(5):
+        for i in range(6):
             page = tabs.widget(i).widget()
             for c in page.findChildren(QComboBox):
                 c.currentIndexChanged.connect(self.live.start)
@@ -237,6 +238,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         f3 = UI.left_form()
         self.sw_full_screen = UI.Switch()
         self.sw_full_screen.setChecked(bool(s.get("fullscreen", True)))
+        self.sw_maximized = UI.Switch()
+        self.sw_maximized.setChecked(bool(s.get("maximized", False)))
         self.sup_apps = QPlainTextEdit("\n".join(s.get("apps", [])))
         self.sup_apps.setFixedHeight(64)
         self.sup_apps.setPlaceholderText("예: game.exe")
@@ -245,6 +248,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
             self.sup_key.addItem(t, v)
         self.sup_key.setCurrentIndex(max(0, self.sup_key.findData(s.get("require_key", "none"))))
         UI.row(f3, "전체 화면이면 띄우지 않기", self.sw_full_screen, "영상·게임·발표처럼 마우스가 있는 모니터를 꽉 채운 프로그램이 앞에 있을 때예요.")
+        UI.row(f3, "최대화한 창도 전체 화면으로 보기", self.sw_maximized, "꺼두면(기본) 제목 줄이 있는 최대화 창(크롬 등)이 앞에 있어도 위젯과 가장자리 팝업이 나와요. 독이 작업 표시줄을 숨기면 최대화한 창도 화면을 꽉 채우기 때문에 따로 구분해요.")
         UI.row(f3, "띄우지 않을 프로그램", self.sup_apps, "실행 파일 이름을 한 줄에 하나씩 적어요. 그 프로그램이 앞에 있으면 위젯이 나오지 않아요.")
         f3.addRow("나타나게 하려면", self.sup_key)
         lay.addLayout(f3)
@@ -472,6 +476,136 @@ class SettingsDialog(BackWhenInactive, QDialog):
         i = self.monitor.currentIndex() - 1
         s = scr[i] if 0 <= i < len(scr) else QApplication.primaryScreen()
         return f"{s.geometry().width()}x{s.geometry().height()}"
+
+    # ───────────── 독 ─────────────
+    def _spin(self, lo, hi, val, step=1, suffix="", special=None):
+        sp = QSpinBox()
+        sp.setRange(lo, hi)
+        sp.setSingleStep(step)
+        if suffix:
+            sp.setSuffix(suffix)
+        if special:
+            sp.setSpecialValueText(special)
+        sp.setValue(max(lo, min(hi, int(val))))
+        return sp
+
+    def tab_dock(self, c):
+        d = {**DEFAULT_CONFIG["dock"], **(c.get("dock") or {})}
+        if d.get("hide_mode") == "fullscreen" and d.get("autohide"):
+            d["hide_mode"] = "always"
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        note = QLabel("독 = 화면 아래 가운데의 앱 막대예요. 값을 바꾸면 바로 반영돼요.")
+        note.setProperty("hint", True)
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        lay.addWidget(UI.title("독 켜기·크기"))
+        f = UI.left_form()
+        self.dk_on = UI.Switch()
+        self.dk_on.setChecked(bool(d["on"]))
+        f.addRow("독 사용", self.dk_on)
+        self.dk_size = self._spin(50, 200, d["size_pct"], 5, " %")
+        UI.row(f, "크기", self.dk_size, "위젯 배율 기준 %예요. 아이콘이 많아 화면 폭을 넘으면 자동으로 줄어요.")
+        self.dk_max = self._spin(30, 100, d["max_pct"], 5, " %")
+        UI.row(f, "화면 가로에서 차지할 최대 폭", self.dk_max)
+        self.dk_stack = self._spin(1, 4, d["stack_max"])
+        UI.row(f, "같은 프로그램 창 겹쳐 보일 개수", self.dk_stack)
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("나타나고 사라지기"))
+        f = UI.left_form()
+        self.dk_mode = QComboBox()
+        self.dk_mode.addItem("앞 창이 화면을 꽉 채우면 내려가요", "fullscreen")
+        self.dk_mode.addItem("항상 자동으로 숨겨요 (마우스가 떠나면)", "always")
+        self.dk_mode.addItem("항상 보여요 (내려가지 않아요)", "never")
+        self.dk_mode.setCurrentIndex(max(0, self.dk_mode.findData(d["hide_mode"])))
+        f.addRow("숨김 방식", self.dk_mode)
+        self.dk_hide = QDoubleSpinBox()
+        self.dk_hide.setRange(0.5, 30.0)
+        self.dk_hide.setSingleStep(0.5)
+        self.dk_hide.setSuffix(" 초")
+        self.dk_hide.setValue(float(d["hide_sec"]))
+        UI.row(f, "마우스가 떠난 뒤 내려가기까지", self.dk_hide)
+        self.dk_wake_ms = self._spin(0, 1500, d["wake_ms"], 10, " ms")
+        UI.row(f, "아래 가장자리에 머물러야 올라오는 시간", self.dk_wake_ms, "0이면 닿자마자 올라와요.")
+        self.dk_wake_w = self._spin(100, 3000, d["wake_w"], 50, " px")
+        UI.row(f, "올라오게 하는 영역 가로", self.dk_wake_w, "화면 아래 가운데를 기준으로 한 폭이에요.")
+        self.dk_wake_h = self._spin(2, 80, d["wake_h"], 1, " px")
+        UI.row(f, "올라오게 하는 영역 세로", self.dk_wake_h)
+        self.dk_show_ms = self._spin(0, 1500, d["show_ms"], 20, " ms")
+        f.addRow("올라오는 시간", self.dk_show_ms)
+        self.dk_hide_ms = self._spin(0, 1500, d["hide_ms"], 20, " ms")
+        f.addRow("내려가는 시간", self.dk_hide_ms)
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("위치"))
+        f = UI.left_form()
+        self.dk_gap = self._spin(0, 120, d["bottom_gap"], 1, " px")
+        UI.row(f, "화면 아래 여백", self.dk_gap, "작을수록 화면 아래쪽에 붙어요.")
+        self.dk_offx = self._spin(-2000, 2000, d["offset_x"], 10, " px")
+        UI.row(f, "가로 옮기기", self.dk_offx, "음수는 왼쪽, 양수는 오른쪽이에요.")
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("키·작업 표시줄"))
+        f = UI.left_form()
+        self.dk_hidetb = UI.Switch()
+        self.dk_hidetb.setChecked(bool(d["hide_taskbar"]))
+        UI.row(f, "독이 켜진 동안 윈도우 작업 표시줄 숨기기", self.dk_hidetb, "끝낼 때 원래대로 돌려요.")
+        self.dk_winkey = UI.Switch()
+        self.dk_winkey.setChecked(bool(d["win_search"]))
+        UI.row(f, "윈도우 키를 길게 누르면 독 검색창", self.dk_winkey, "짧게 눌러도 시작 메뉴는 열리지 않고, Win+E 같은 조합은 그대로예요.")
+        self.dk_widgetkey = UI.Switch()
+        self.dk_widgetkey.setChecked(bool(d["widget_key"]))
+        UI.row(f, "` 키를 길게 누르면 위젯 열기·닫기", self.dk_widgetkey)
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("손잡이·서랍·미리보기"))
+        f = UI.left_form()
+        self.dk_handle = QComboBox()
+        self.dk_handle.addItem("늘 보여요 (아이콘이 겹치면 흐려져요)", "show")
+        self.dk_handle.addItem("마우스를 올릴 때만 보여요", "hover")
+        self.dk_handle.addItem("숨겨요 (서랍을 쓰지 않아요)", "off")
+        self.dk_handle.setCurrentIndex(max(0, self.dk_handle.findData(d["drawer_handle"])))
+        f.addRow("더보기 손잡이", self.dk_handle)
+        self.dk_prev = self._spin(0, 2000, d["preview_ms"], 10, " ms")
+        UI.row(f, "미리보기가 뜨기까지", self.dk_prev, "아이콘 위에 마우스를 올리고 기다리는 시간이에요.")
+        self.dk_prevmin = UI.Switch()
+        self.dk_prevmin.setChecked(bool(d["preview_minimized"]))
+        UI.row(f, "최소화된 창도 미리보기", self.dk_prevmin, "최소화되기 전에 마지막으로 읽어 둔 모습을 보여줘요. 읽어 둔 적이 없으면 '최소화됨'만 보여요.")
+        self.dk_dl = self._spin(1, 12, d["downloads"])
+        f.addRow("다운로드 최근 파일 개수", self.dk_dl)
+        lay.addLayout(f)
+
+        lay.addWidget(UI.title("오른쪽 아래 상태 막대 (날씨·배터리·소리)"))
+        f = UI.left_form()
+        self.dk_status = UI.Switch()
+        self.dk_status.setChecked(bool(d["status_bar"]))
+        f.addRow("상태 막대 보이기", self.dk_status)
+        self.dk_st_gap = self._spin(0, 40, d["status_gap"], 1, " px")
+        UI.row(f, "칸 사이 간격", self.dk_st_gap)
+        self.dk_st_pad = self._spin(0, 30, d["status_pad"], 1, " px")
+        UI.row(f, "막대 안쪽 여백", self.dk_st_pad)
+        self.dk_st_right = self._spin(-1, 1000, d["status_right"], 5, " px", "자동")
+        UI.row(f, "화면 오른쪽에서 떨어진 거리", self.dk_st_right, "자동 = 위젯의 오른쪽 끝에 맞춰요.")
+        self.dk_st_bottom = self._spin(-1, 1000, d["status_bottom"], 5, " px", "자동")
+        UI.row(f, "화면 아래에서 떨어진 거리", self.dk_st_bottom, "자동 = 독 판의 세로 가운데에 맞춰요.")
+        lay.addLayout(f)
+        lay.addStretch(1)
+        return w
+
+    def dock_conf(self):
+        mode = self.dk_mode.currentData()
+        return {"on": self.dk_on.isChecked(), "size_pct": self.dk_size.value(), "max_pct": self.dk_max.value(), "stack_max": self.dk_stack.value(),
+                "hide_mode": mode, "autohide": mode == "always", "hide_sec": round(self.dk_hide.value(), 1),
+                "wake_ms": self.dk_wake_ms.value(), "wake_w": self.dk_wake_w.value(), "wake_h": self.dk_wake_h.value(),
+                "show_ms": self.dk_show_ms.value(), "hide_ms": self.dk_hide_ms.value(),
+                "bottom_gap": self.dk_gap.value(), "offset_x": self.dk_offx.value(),
+                "hide_taskbar": self.dk_hidetb.isChecked(), "win_search": self.dk_winkey.isChecked(), "widget_key": self.dk_widgetkey.isChecked(),
+                "drawer_handle": self.dk_handle.currentData(), "preview_ms": self.dk_prev.value(), "preview_minimized": self.dk_prevmin.isChecked(),
+                "downloads": self.dk_dl.value(), "status_bar": self.dk_status.isChecked(),
+                "status_gap": self.dk_st_gap.value(), "status_pad": self.dk_st_pad.value(),
+                "status_right": self.dk_st_right.value(), "status_bottom": self.dk_st_bottom.value()}
 
     def tab_pos(self, c):
         w = QWidget()
@@ -704,9 +838,10 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["background_opacity"] = round(self.opacity.value() / 100.0, 2)
         c["page_on_show"] = self.page_pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
+        c["dock"] = {**DEFAULT_CONFIG["dock"], **(self.ctl.cfg.get("dock") or {}), **self.dock_conf()}
         c["hover"] = self.hv_conf()
         c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}
-        c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(),
+        c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(), "maximized": self.sw_maximized.isChecked(),
                          "apps": [x.strip() for x in self.sup_apps.toPlainText().splitlines() if x.strip()],
                          "require_key": self.sup_key.currentData()}
         c["monitor"] = self.monitor.currentIndex() - 1
@@ -729,6 +864,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["fade_in_ms"], c["fade_out_ms"] = self.fi.value(), self.fo.value()
         c["places"] = self.places_tab.collect()
         c["weather_url"] = self.places_tab.wurl.text().strip() or DEFAULT_CONFIG["weather_url"]
+        c["weather_model"] = self.places_tab.wmodel.currentData() or ""
+        c["weather_kma_key"] = self.places_tab.wkey.text().strip()
         c["apps"] = self.apps_tab.collect()
         c["app_paths"] = self.apps_tab.paths()
         return c
@@ -773,6 +910,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         if not path:
             return
         data = {"config": self.collect(), "layout": load_json("layout.json", {})}
+        data["config"].pop("weather_kma_key", None)                 # 인증키는 내보낸 파일에 넣지 않아요
         if with_ical:
             data["calendars"] = self.cals_tab.collect()
         with open(path, "w", encoding="utf-8") as f:
