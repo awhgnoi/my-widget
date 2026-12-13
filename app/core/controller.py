@@ -17,6 +17,7 @@ import guard
 import layout_store as LS
 import media
 import ui_style as UI
+import weather
 import widget_settings as WS
 from hover_popup import HoverPopup, SPOTS
 from appconfig import migrate, load_config, save_config
@@ -71,7 +72,7 @@ class Controller(QObject):
     LIVE_KEYS = frozenset({"auto_update", "update_repo", "update_branch", "update_hours", "backup_keep",
                            "calendar_refresh_min", "weather_refresh_min", "resize_anim_ms", "fade_in_ms", "fade_out_ms",
                            "hide_delay_sec", "trigger_height", "page_on_show", "suppress", "app_paths", "weather_url",
-                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods", "dock"})
+                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods", "dock", "weather_model", "weather_kma_key"})
 
     def __init__(self, cfg, holidays):
         super().__init__()
@@ -364,6 +365,7 @@ class Controller(QObject):
         return self._pkey(self.cfg["places"][i])
 
     def refresh_weather(self):
+        weather.configure(self.cfg.get("weather_model", ""), self.cfg.get("weather_kma_key", ""))
         for i in range(len(self.cfg["places"])):
             k, lat, lon = self.place_key(i)
             self.wloader.refresh(k, lat, lon)
@@ -1154,6 +1156,8 @@ class Controller(QObject):
             self.refresh_all()
             self.autogeocode()
             return
+        if "weather_model" in diff or "weather_kma_key" in diff:                       # 날씨 기준이 바뀌면 다시 받아요
+            self.refresh_weather()
         if "places" in diff:
             before = {self._pkey(p)[0] for p in old.get("places", [])}
             for i in range(len(cfg["places"])):

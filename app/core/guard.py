@@ -52,11 +52,15 @@ def foreground():
         mi = MONITORINFO()
         mi.cbSize = ctypes.sizeof(MONITORINFO)
         covers = False
+        framed = False
         if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
             m = mi.rcMonitor
             covers = (rect.left <= m.left and rect.top <= m.top and rect.right >= m.right and rect.bottom >= m.bottom
                       and cls.lower() not in SHELL_CLASSES)
-        return {"exe": exe, "cls": cls, "rect": (rect.left, rect.top, rect.right, rect.bottom), "monitor": hmon, "covers": covers}
+            if covers:                                                # 제목 줄이 있는 '최대화한 창'은 영상·게임 같은 진짜 전체 화면이 아니에요 (독이 작업 표시줄을 숨기면 최대화한 창도 화면을 꽉 채워요)
+                style = user32.GetWindowLongW(hwnd, -16) & 0xFFFFFFFF
+                framed = bool(user32.IsZoomed(hwnd)) and bool(style & 0xC00000)
+        return {"exe": exe, "cls": cls, "rect": (rect.left, rect.top, rect.right, rect.bottom), "monitor": hmon, "covers": covers, "framed": framed}
     except Exception:
         return None
 
@@ -97,7 +101,7 @@ def _exe_match(exe, wanted):
 
 def blocked(rule):
     """위젯을 띄우면 안 되는 이유(글자)를 돌려줘요. 띄워도 되면 빈 글자.
-    rule = {'fullscreen': bool, 'apps': [exe…], 'require_key': 'none'|'ctrl'|'shift'|'alt'}"""
+    rule = {'fullscreen': bool, 'maximized': bool(최대화한 창도 전체 화면으로 볼지), 'apps': [exe…], 'require_key': 'none'|'ctrl'|'shift'|'alt'}"""
     rule = rule or {}
     need = rule.get("require_key", "none")
     if need in KEYS and sys.platform == "win32" and not key_down(need):
@@ -111,7 +115,7 @@ def blocked(rule):
     hit = _exe_match(fg["exe"], wanted)
     if hit:
         return f"{fg['exe']} 이(가) 앞에 있어요"
-    if rule.get("fullscreen") and fg["covers"]:
+    if rule.get("fullscreen") and fg["covers"] and (rule.get("maximized") or not fg.get("framed")):
         here = cursor_monitor()
         if here is None or here == fg["monitor"]:                    # 마우스가 있는 모니터에서 전체 화면일 때만
             return f"전체 화면 프로그램({fg['exe'] or fg['cls']})이 앞에 있어요"
@@ -125,4 +129,4 @@ def describe():
     fg = foreground()
     if not fg:
         return "앞에 있는 창 정보를 읽지 못했어요"
-    return (f"앞 창: {fg['exe'] or '(알 수 없음)'} · 클래스 {fg['cls']} · 전체 화면 판정 {'예' if fg['covers'] else '아니오'}")
+    return (f"앞 창: {fg['exe'] or '(알 수 없음)'} · 클래스 {fg['cls']} · 화면을 덮음 {'예' if fg['covers'] else '아니오'} · 제목 줄 있는 최대화 창 {'예' if fg.get('framed') else '아니오'}")

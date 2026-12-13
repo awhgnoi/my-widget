@@ -38,6 +38,8 @@ DEFAULT_CONFIG = {
     "calendar_refresh_min": 15,
     "weather_refresh_min": 30,
     "weather_url": "https://weather.naver.com/",
+    "weather_model": "",                       # Open-Meteo 예보 모델 ("" = 자동, ecmwf_ifs025, jma_seamless, icon_seamless, gfs_seamless, ukmo_seamless)
+    "weather_kma_key": "",                     # 기상청 초단기실황용 인증키(공공데이터포털). 넣으면 '현재' 기온·습도·바람을 기상청 관측값으로 써요. 내보내기·GitHub 에는 넣지 않아요
     "places": [
         {"name": "회사", "query": "서울 서초구 양재동", "lat": None, "lon": None},
         {"name": "집", "query": "서울 동대문구 휘경동", "lat": None, "lon": None},
@@ -56,11 +58,14 @@ DEFAULT_CONFIG = {
     "bluetooth": {"fetch": True, "refresh_min": 5, "logi": True, "hide": []},   # hide = 목록에서 숨길 기기 이름(일부)
     "fetch_media": True,
     "widgets": {},                 # 위젯별 상세 설정 (위젯 위에서 오른쪽 클릭 → 이 위젯 설정)
-    "suppress": {"fullscreen": True, "apps": [], "require_key": "none"},   # 작업 중 오작동 방지
+    "suppress": {"fullscreen": True, "maximized": False, "apps": [], "require_key": "none"},   # 작업 중 오작동 방지
     "backup_keep": 10,
     "airpods": {"on": True, "anim": True, "spin": "once", "place": "top_center", "hold_sec": 6.0, "min_rssi": -70, "cooldown_sec": 60},   # 에어팟 팝업: 켜기, 위치, 머무는 시간, 신호 세기 기준(클수록 가까워야 함), 다시 띄우기까지 최소 간격(초)
     "hover": {"clock": {"on": True, "w": 2, "h": 2}, "bt": {"on": True, "w": 2, "h": 3}, "dwell_ms": 120, "corner_px": 14},   # 마우스를 올리면 나타나는 팝업: 위쪽 가운데=시계, 오른쪽 아래 모서리=배터리 (w,h 는 칸 수)
-    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "win_search": True, "widget_key": True, "status_bar": True, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6},   # 독(화면 아래 가운데 앱 막대): 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 검색창 열기, ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
+    "dock": {"on": True, "size_pct": 100, "max_pct": 70, "hide_taskbar": True, "win_search": True, "widget_key": True, "status_bar": True, "stack_max": 2, "autohide": False, "hide_sec": 3.0, "preview_ms": 150, "downloads": 6,
+             "hide_mode": "fullscreen", "wake_ms": 120, "wake_w": 900, "wake_h": 12, "show_ms": 260, "hide_ms": 200,
+             "bottom_gap": 12, "offset_x": 0, "drawer_handle": "show", "preview_minimized": True,
+             "status_gap": 2, "status_pad": 8, "status_right": -1, "status_bottom": -1},   # 독(화면 아래 가운데 앱 막대). hide_mode: fullscreen=앞 창이 화면을 꽉 채우면 내려감 / always=항상 자동 숨김 / never=항상 보임. wake_ms·wake_w·wake_h=화면 아래에서 독을 부르는 데 머무는 시간(ms)·가로(px)·세로(px), show_ms·hide_ms=올라오고 내려가는 시간(ms), bottom_gap=화면 아래 여백(px), offset_x=가로 옮김(px), drawer_handle: show/hover/off, preview_minimized=최소화 창도 마지막 모습으로 미리보기, status_gap·status_pad=상태 막대 칸 사이·바깥 여백, status_right·status_bottom=상태 막대의 화면 오른쪽·아래 여백(px, -1=자동으로 위젯 오른쪽 끝·독 높이에 맞춤). 그 밖: 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 검색창 열기, ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 창이 여럿일 때 겹쳐 보일 최대 개수, 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
     "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "place": "top_center", "size_pct": 100,
                 "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "exit": "fade", "fade_ms": 600},   # 정시 알림: 켜기, 머무는 시간(초), 오르내리는 시간(ms), 위치, 크기(%)
 }
@@ -105,6 +110,8 @@ RANGES = {
     "chime.fade_ms": (100, 5000),
     "hover.dwell_ms": (0, 1500), "hover.corner_px": (4, 60),
     "dock.size_pct": (50, 200), "dock.max_pct": (30, 100), "dock.stack_max": (1, 4), "dock.hide_sec": (0.5, 30.0), "dock.preview_ms": (0, 2000), "dock.downloads": (1, 12),
+    "dock.wake_ms": (0, 1500), "dock.wake_w": (100, 3000), "dock.wake_h": (2, 80), "dock.show_ms": (0, 1500), "dock.hide_ms": (0, 1500),
+    "dock.bottom_gap": (0, 120), "dock.offset_x": (-2000, 2000), "dock.status_gap": (0, 40), "dock.status_pad": (0, 30), "dock.status_right": (-1, 1000), "dock.status_bottom": (-1, 1000),
     "hover.clock.w": (1, 6), "hover.clock.h": (1, 6), "hover.bt.w": (1, 6), "hover.bt.h": (1, 6),
 }
 
