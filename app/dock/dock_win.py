@@ -59,11 +59,18 @@ class _Api:
             _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wt.DWORD * 3)]
 
         self.RECT, self.MONITORINFO, self.BITMAPINFOHEADER, self.BITMAPINFO = RECT, MONITORINFO, BITMAPINFOHEADER, BITMAPINFO
+
+        class APPBARDATA(c.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", c.c_void_p), ("uCallbackMessage", c.c_uint), ("uEdge", c.c_uint),
+                        ("rc", RECT), ("lParam", c.c_ssize_t)]
+
+        self.APPBARDATA = APPBARDATA
         u = self.user32 = c.WinDLL("user32", use_last_error=True)
         k = self.kernel32 = c.WinDLL("kernel32", use_last_error=True)
         g = self.gdi32 = c.WinDLL("gdi32", use_last_error=True)
         self.dwm = c.WinDLL("dwmapi", use_last_error=True)
         self.shell32 = c.WinDLL("shell32", use_last_error=True)
+        self.shell32.SHAppBarMessage.argtypes, self.shell32.SHAppBarMessage.restype = [wt.DWORD, c.POINTER(APPBARDATA)], c.c_size_t
         B, I, UI = wt.BOOL, c.c_int, c.c_uint
         u.EnumWindows.argtypes, u.EnumWindows.restype = [self.WNDENUMPROC, V], B
         for name in ("IsWindowVisible", "IsIconic", "IsZoomed", "IsWindow", "SetForegroundWindow", "BringWindowToTop"):
@@ -259,10 +266,13 @@ def covering_from(info, dock_hwnd=0):
 
 
 def fg_covering(dock_hwnd=0):
-    """앞에 있는 창이 독이 있는 모니터를 꽉 채웠는가 (최대화 또는 전체 화면). 바탕화면·작업 표시줄·이 위젯 자신은 제외해요."""
+    """앞에 있는 창이 독이 있는 모니터를 꽉 채웠는가 (최대화 또는 전체 화면). 바탕화면·작업 표시줄·이 위젯 자신은 제외해요. 윈도우에서 앞 창을 못 읽으면 None."""
     if not IS_WIN:
         return False
-    return covering_from(fg_info(dock_hwnd, with_exe=False), dock_hwnd)
+    info = fg_info(dock_hwnd, with_exe=False)
+    if not info:
+        return None                                         # 못 읽음 (호출하는 쪽이 지난 판정을 그대로 둘 수 있게)
+    return covering_from(info, dock_hwnd)
 
 
 def describe_fg(info):
@@ -416,6 +426,50 @@ def restore_work_area():
         return 0
 
 
+ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE = 4, 10, 1
+_ab_orig = [None]                               # 위젯이 바꾸기 전 작업 표시줄 상태 (None 이면 바꾸지 않은 것)
+
+
+def _main_tray(a):
+    for h in taskbar_windows():
+        if _text(a.user32.GetClassNameW, h, 64).lower() == "shell_traywnd":
+            return h
+    return None
+
+
+def taskbar_autohide(on):
+    """작업 표시줄의 '자동으로 숨기기'를 켜거나(True) 원래대로 돌려요(False). 이 상태에서는 윈도우가 스스로 작업 영역을
+    화면 전체로 두기 때문에 최대화한 창 아래의 검은 띠가 없어져요. 성공하면 True (윈도우가 아니거나 실패하면 False)."""
+    if not IS_WIN:
+        return False
+    try:
+        a = _api()
+        h = _main_tray(a)
+        if not h:
+            return False
+        d = a.APPBARDATA()
+        d.cbSize = a.ct.sizeof(d)
+        d.hWnd = h
+        if on:
+            if _ab_orig[0] is not None:
+                return True
+            st = int(a.shell32.SHAppBarMessage(ABM_GETSTATE, a.ct.byref(d)))
+            _ab_orig[0] = st
+            if not st & ABS_AUTOHIDE:
+                d.lParam = st | ABS_AUTOHIDE
+                a.shell32.SHAppBarMessage(ABM_SETSTATE, a.ct.byref(d))
+            return True
+        if _ab_orig[0] is None:
+            return False
+        st, _ab_orig[0] = _ab_orig[0], None
+        d.lParam = st
+        a.shell32.SHAppBarMessage(ABM_SETSTATE, a.ct.byref(d))
+        return True
+    except Exception as exc:                                # noqa: BLE001
+        _report("작업 표시줄 자동 숨기기", exc)
+        return False
+
+
 def set_taskbar_visible(visible):
     """작업 표시줄을 보이게(True)/안 보이게(False) 해요. 바뀐 창의 개수를 돌려줘요.
     숨길 때는 그 자리도 창이 쓸 수 있게 작업 영역을 넓히고, 보이게 할 때는 작업 영역을 원래대로 돌려요.
@@ -438,17 +492,21 @@ def set_taskbar_visible(visible):
         if visible:
             _wa_off = False
             del _hide_log[:]
+            taskbar_autohide(False)
             restore_work_area()
         else:
+            auto = (not _wa_off) and taskbar_autohide(True)
             if changed:
                 import time as _t
                 now = _t.monotonic()
                 _hide_log.append(now)
                 _hide_log[:] = [t for t in _hide_log if now - t <= WA_LOOP_SEC]
                 if len(_hide_log) >= WA_LOOP_N and not _wa_off:
-                    _wa_off = True                          # 숨길 때마다 다시 뜬다 → 작업 영역 넓히기가 원인일 수 있어 멈춤
+                    _wa_off = True                          # 숨길 때마다 다시 뜬다 → 작업 영역 넓히기·자동 숨기기가 원인일 수 있어 멈춤
+                    auto = False
+                    taskbar_autohide(False)
                     restore_work_area()
-            if not _wa_off:
+            if not _wa_off and not auto:
                 expand_work_area()                          # 탐색기가 작업 영역을 다시 줄여 놓았어도 2초 점검 때 다시 넓혀요
             if not _tb_atexit:
                 _tb_atexit.append(True)
@@ -606,8 +664,8 @@ def forget_targets():
 
 # ───────────────────────── 윈도우 키 (시작 메뉴 대신 독 검색) ─────────────────────────
 class WinTap:
-    """윈도우 키를 '다른 키 없이 눌렀다 뗐을 때'만 골라내는 판단 부분 (윈도우 호출 없음, 그래서 시험할 수 있어요).
-    Win+E · Win+D · Win+L 처럼 다른 키와 함께 누른 경우는 건드리지 않아요. feed() 는 눌렀다 뗀 순간에 "tap" 을 돌려줘요."""
+    """윈도우 키 판단 부분 (윈도우 호출 없음, 그래서 시험할 수 있어요). Win+E · Win+D · Win+L 처럼 다른 키와 함께 누른 경우는 건드리지 않아요.
+    feed() 가 돌려주는 값: "down"(윈도우 키를 누름) · "cancel"(누르고 있는 동안 다른 키가 눌림 = 조합) · "tap"(다른 키 없이 뗌) · "up"(조합 뒤에 뗌) · None."""
 
     def __init__(self):
         self.win, self.clean = False, False
@@ -617,20 +675,22 @@ class WinTap:
             if down:
                 if not self.win:
                     self.win, self.clean = True, True
+                    return "down"
                 return None
             if self.win:
                 self.win = False
-                if self.clean:
-                    self.clean = False
-                    return "tap"
+                was, self.clean = self.clean, False
+                return "tap" if was else "up"
             return None
-        if down and self.win:
+        if down and self.win and self.clean:
             self.clean = False
+            return "cancel"
         return None
 
 
 class KeyWatch(WinTap):
-    """WinTap 에 ` 키 판단을 더한 것. feed2(vk, down, use_bt) → (동작, 막기). 동작: "win"(윈도우 키 단독) · "bt_down"(` 누름) · "bt_up"(` 뗌) · None.
+    """WinTap 에 ` 키 판단을 더한 것. feed2(vk, down, use_bt) → (동작, 막기).
+    동작: "win_down" · "win_cancel" · "win_tap" · "win_up" (윈도우 키) / "bt_down" · "bt_up" (` 키) / None.
     ` 는 Shift·Ctrl·Alt·윈도우 키와 함께 누르면 건드리지 않아요 (Shift+` = ~ 는 그대로 입력돼요). 막기=True 면 그 키 입력은 다른 프로그램에 가지 않아요."""
     MODS = (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, VK_LWIN, VK_RWIN)
 
@@ -648,14 +708,14 @@ class KeyWatch(WinTap):
                 if self.bt_eat:
                     return None, True                      # 계속 누르고 있는 동안의 반복 입력은 한 번만 동작
                 if held:
-                    return None, False
+                    return ("win_" + r if r else None), False      # 윈도우 키를 누른 채 ` 를 누르면 조합이라 길게 누르기를 취소
                 self.bt_eat = True
                 return "bt_down", True
             if self.bt_eat:
                 self.bt_eat = False
                 return "bt_up", True
             return None, False
-        return ("win" if r == "tap" else None), False
+        return ("win_" + r if r else None), False
 
 
 _hook = {}                                                  # 훅 핸들과 콜백 (파이썬이 지워 버리지 않게 붙잡아 둬요)
@@ -669,8 +729,22 @@ def set_key_options(win=True, backtick=True):
     _opts["win"], _opts["bt"] = bool(win), bool(backtick)
 
 
-def install_key_hook(on_tap, on_backtick=None):                 # on_backtick(True)=눌림, on_backtick(False)=뗌
-    """윈도우 키 단독 입력을 가로채요: 시작 메뉴는 열리지 않게 하고 on_tap() 만 불러요. ` 키 단독 입력은 on_backtick() 을 부르고 그 키는 막아요. 성공하면 True.
+def type_backtick():
+    """짧게 눌러서 가로챈 ` 키를, 원래 입력되어야 했던 글자로 대신 눌러 줘요 (훅이 이 입력은 무시해요)."""
+    if not IS_WIN:
+        return False
+    try:
+        u = _api().user32
+        u.keybd_event(0, 0x29, 0x0008, KEY_TAG)                     # KEYEVENTF_SCANCODE · ` 키의 스캔 코드
+        u.keybd_event(0, 0x29, 0x0008 | KEYEVENTF_KEYUP, KEY_TAG)
+        return True
+    except Exception as exc:                                # noqa: BLE001
+        _report("` 키 되살리기", exc)
+        return False
+
+
+def install_key_hook(on_win, on_backtick=None):                 # on_win("down"|"cancel"|"up"), on_backtick(True)=눌림, on_backtick(False)=뗌
+    """윈도우 키: 시작 메뉴는 열리지 않게 하고 on_win(상태)만 불러요 (길게 누르는지는 부르는 쪽이 재요). ` 키 단독 입력은 on_backtick() 을 부르고 그 키는 막아요. 성공하면 True.
     키를 기록하지 않고, 윈도우 키·` 키 여부와 '다른 키가 눌렸는지'만 봐요. 콜백은 빨리 끝나야 해요 (오래 걸리면 윈도우가 훅을 건너뛰어요)."""
     if not IS_WIN or _hook:
         return bool(_hook)
@@ -686,10 +760,11 @@ def install_key_hook(on_tap, on_backtick=None):                 # on_backtick(Tr
                         down = wparam in (0x100, 0x104)
                         if down or wparam in (0x101, 0x105):
                             act, eat = tap.feed2(int(k.vkCode), down, _opts["bt"] and on_backtick is not None)
-                            if act == "win" and _opts["win"]:
-                                u.keybd_event(VK_MASK, 0, 0, KEY_TAG)
-                                u.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, KEY_TAG)
-                                on_tap()
+                            if act and act.startswith("win_") and _opts["win"]:
+                                if act == "win_tap":
+                                    u.keybd_event(VK_MASK, 0, 0, KEY_TAG)
+                                    u.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, KEY_TAG)
+                                on_win({"win_tap": "up"}.get(act, act[4:]))
                             elif act in ("bt_down", "bt_up"):
                                 on_backtick(act == "bt_down")
                             if eat:

@@ -836,15 +836,160 @@ class SearchPopup(GlassPopup):
         self.close_now()
 
 
+# ───────────────────────── 마스터 볼륨 창 ─────────────────────────
+class VolumePopup(GlassPopup):
+    """상태 막대의 소리 칸을 누르면 그 위에 뜨는 마스터 볼륨 창. 스피커 단추 = 음소거 켜기/끄기, 막대를 누르거나 끌면 음량 조절,
+    마우스 휠은 5%씩. 다른 곳을 누르면 닫혀요."""
+    focusable = True
+    W, H, PAD = 300.0, 76.0, 16.0
+
+    def __init__(self, ctl, anchor, vol, muted, on_volume=None, on_mute=None, on_closed=None):
+        super().__init__(ctl)
+        self.anchor, self.on_volume, self.on_mute, self.on_closed = anchor, on_volume, on_mute, on_closed
+        self.vol, self.muted = int(vol), bool(muted)
+        self.drag = False
+        self.closing = False
+        self._was_active = False
+        self._born = time.monotonic()
+        self.radius = 20 * self.ue
+        self.resize_content(self.W * self.ue, self.H * self.ue)
+        self.place_above(anchor, 12)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.appear(110)
+        self.activateWindow()
+        QTimer.singleShot(1200, self._never_active)
+
+    # 그림 자리
+    def icon_rect(self):
+        ue, c = self.ue, self.content_rect()
+        return QRectF(c.left() + self.PAD * ue, c.center().y() + 4 * ue - 11 * ue, 26 * ue, 22 * ue)
+
+    def track(self):
+        ue, c = self.ue, self.content_rect()
+        left = c.left() + (self.PAD + 40) * ue
+        right = c.right() - (self.PAD + 50) * ue
+        return left, right, c.center().y() + 4 * ue
+
+    def set_state(self, vol, muted):
+        vol, muted = int(vol), bool(muted)
+        if (vol, muted) != (self.vol, self.muted) and not self.drag:
+            self.vol, self.muted = vol, muted
+            self.update()
+
+    def draw(self, p, r, P):
+        ue = self.ue
+        txt = QColor(P["text"])
+        draw_text(p, QRectF(r.left() + self.PAD * ue, r.top() + 8 * ue, r.width() - 2 * self.PAD * ue, 20 * ue), "마스터 볼륨", 13 * ue,
+                  QColor(txt.red(), txt.green(), txt.blue(), 150), False, Qt.AlignLeft | Qt.AlignVCenter, elide=False)
+        StatusBar._speaker_icon(p, self.icon_rect(), self.vol, self.muted, txt)
+        left, right, cy = self.track()
+        h = 6 * ue
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(txt.red(), txt.green(), txt.blue(), 45))
+        p.drawRoundedRect(QRectF(left, cy - h / 2, right - left, h), h / 2, h / 2)
+        frac = 0.0 if self.vol < 0 else max(0, min(100, self.vol)) / 100.0
+        on = QColor(txt.red(), txt.green(), txt.blue(), 70) if self.muted else QColor("#0a84ff")
+        p.setBrush(on)
+        p.drawRoundedRect(QRectF(left, cy - h / 2, (right - left) * frac, h), h / 2, h / 2)
+        kx = left + (right - left) * frac
+        p.setBrush(QColor("#ffffff"))
+        p.setPen(QPen(QColor(0, 0, 0, 50), 1))
+        p.drawEllipse(QPointF(kx, cy), 9 * ue, 9 * ue)
+        label = "--" if self.vol < 0 else ("0%" if self.muted else f"{self.vol}%")
+        draw_text(p, QRectF(right + 10 * ue, cy - 12 * ue, 44 * ue, 24 * ue), label, 14 * ue, txt, False, Qt.AlignRight | Qt.AlignVCenter, elide=False)
+
+    # 마우스·키
+    def _pct_at(self, x):
+        left, right, _ = self.track()
+        return int(round(max(0.0, min(1.0, (x - left) / max(1.0, right - left))) * 100))
+
+    def _set(self, pct):
+        self.vol = pct
+        self.muted = False if pct > 0 else self.muted
+        if self.on_volume:
+            self.on_volume(pct)
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        pos = e.position()
+        if self.icon_rect().adjusted(-3 * self.ue, -4 * self.ue, 3 * self.ue, 4 * self.ue).contains(pos):
+            if self.on_mute:
+                self.on_mute()
+            return
+        left, right, cy = self.track()
+        if left - 12 * self.ue <= pos.x() <= right + 12 * self.ue and abs(pos.y() - cy) <= 16 * self.ue:
+            self.drag = True
+            self._set(self._pct_at(pos.x()))
+
+    def mouseMoveEvent(self, e):
+        if self.drag:
+            self._set(self._pct_at(e.position().x()))
+
+    def mouseReleaseEvent(self, e):
+        self.drag = False
+
+    def wheelEvent(self, e):
+        if self.vol >= 0:
+            self._set(max(0, min(100, self.vol + (5 if e.angleDelta().y() > 0 else -5))))
+        e.accept()
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k == Qt.Key_Escape:
+            self.close_now()
+        elif k in (Qt.Key_Left, Qt.Key_Down) and self.vol >= 0:
+            self._set(max(0, self.vol - 5))
+        elif k in (Qt.Key_Right, Qt.Key_Up) and self.vol >= 0:
+            self._set(min(100, self.vol + 5))
+        elif k == Qt.Key_M and self.on_mute:
+            self.on_mute()
+
+    # 닫기 (계산기와 같은 방식: 다른 창을 누르면 닫혀요)
+    def close_now(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.disappear(110)
+        QTimer.singleShot(160, self._finish)
+
+    def _finish(self):
+        self.hide()
+        self.deleteLater()
+        if self.on_closed:
+            self.on_closed()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.ActivationChange and not self.closing:
+            if self.isActiveWindow():
+                self._was_active = True
+            elif self._was_active:
+                QTimer.singleShot(60, self._maybe_close)
+        super().changeEvent(e)
+
+    def _never_active(self):
+        if not self._was_active and not self.closing:
+            self.close_now()
+
+    def _maybe_close(self):
+        if self.closing or self.isActiveWindow():
+            return
+        if time.monotonic() - self._born < 0.5:
+            self.activateWindow()
+            return
+        self.close_now()
+
+
 # ───────────────────────── 상태 막대 ─────────────────────────
 class StatusBar(GlassPopup):
     """화면 오른쪽 아래의 작은 막대: 장치 배터리(가장 낮은 값)와 소리. 작업 표시줄을 숨기면 사라지는 볼륨·배터리 표시를 대신해요.
-    소리 칸: 누르면 음소거 켜기/끄기, 마우스 휠로 5%씩 조절. 배터리 자세한 내용은 오른쪽 아래 모서리에 마우스를 올리면 뜨는 배터리 팝업을 써요."""
+    소리 칸: 누르면 마스터 볼륨 창이 열리고(음소거 켜기/끄기·음량 조절), 마우스 휠로 5%씩 조절. 배터리 자세한 내용은 오른쪽 아래 모서리에 마우스를 올리면 뜨는 배터리 팝업을 써요."""
     H, TILE_W, PAD, GAP = 40.0, 84.0, 8.0, 4.0
 
-    def __init__(self, ctl, on_mute=None, on_volume=None):
+    def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None):
         super().__init__(ctl)
-        self.on_mute, self.on_volume = on_mute, on_volume
+        self.on_mute, self.on_volume, self.on_open_volume = on_mute, on_volume, on_open_volume
         self.ue_last = 0.0
         self.batt, self.vol, self.muted = None, -1, False          # 배터리 % (없으면 None), 음량 % (모르면 -1), 음소거
         self.radius = 16 * self.ue
@@ -917,8 +1062,11 @@ class StatusBar(GlassPopup):
                 p.drawArc(QRectF(x + 9 * u - rr + 2 * u, cy - rr, rr * 2, rr * 2), -45 * 16, 90 * 16)
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and self.tile(1).contains(e.position()) and self.on_mute:
-            self.on_mute()
+        if e.button() == Qt.LeftButton and self.tile(1).contains(e.position()):
+            if self.on_open_volume:
+                self.on_open_volume()                       # 소리 칸 누르면 마스터 볼륨 창 (음소거는 그 창의 스피커 단추)
+            elif self.on_mute:
+                self.on_mute()
 
     def wheelEvent(self, e):
         if self.on_volume and self.vol >= 0 and self.tile(1).contains(e.position()):
