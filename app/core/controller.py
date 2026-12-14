@@ -282,6 +282,23 @@ class Controller(QObject):
         card.setParent(parent)
         return card
 
+    def todo_daily_check(self, now):
+        """날이 바뀌었으면 할 일을 비워요 (설정 '매일 비우기'가 켜져 있을 때). 처음이거나 꺼져 있으면 날짜만 적어 둬요."""
+        today = todo_store.today_str(now)
+        last = todo_store.load_day()
+        if last == today:
+            return
+        if not last or not self.cfg.get("todo", {}).get("daily_reset", True):
+            todo_store.stamp_day(self.todo_items, today)
+            return
+        n = todo_store.rollover(self.todo_items, today)
+        for v in self.views.get("todo", []):
+            try:
+                v.set_items(self.todo_items)
+            except RuntimeError:
+                pass
+        print(f"할 일: 날이 바뀌어 {n}개를 비웠어요 (어제 목록은 todo_prev.json)")
+
     def todo_changed(self):
         """할 일이 바뀌면 저장하고 떠 있는 모든 카드에 반영해요."""
         todo_store.save(self.todo_items)
@@ -503,6 +520,7 @@ class Controller(QObject):
                 self.show_chime(now, title="시간 알림")
         if key != getattr(self, "_todo_key", None):                              # 분이 바뀔 때마다 한 번: 시간이 된 할 일 알림
             self._todo_key = key
+            self.todo_daily_check(now)
             due = todo_store.due(self.todo_items, now)
             if due:
                 todo_store.save(self.todo_items)                                  # '알림 보냄' 표시를 저장 (다시 켜도 또 울리지 않게)

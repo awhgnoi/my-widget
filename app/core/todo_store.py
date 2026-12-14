@@ -5,6 +5,39 @@ import os
 from paths import ROOT
 
 TODO_FILE = ROOT / "todo.json"
+PREV_FILE = ROOT / "todo_prev.json"          # 날이 바뀌어 비우기 전 어제 목록 (하루치만 남겨요, 개인 자료라 GitHub·zip에는 넣지 않아요)
+
+
+def today_str(now=None):
+    from datetime import datetime
+    n = now or datetime.now()
+    return f"{n.year:04d}-{n.month:02d}-{n.day:02d}"
+
+
+def load_day(path=None):
+    """마지막으로 날짜를 확인해 둔 날 "YYYY-MM-DD" (없으면 "")."""
+    try:
+        with open(path or TODO_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        d = data.get("day", "") if isinstance(data, dict) else ""
+        return d if isinstance(d, str) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def rollover(items, today, path=None, prev_path=None):
+    """날이 바뀌었을 때: 어제 목록을 todo_prev.json 에 남기고 목록을 비운 뒤(제자리에서) 오늘 날짜로 저장해요. 비운 항목 수를 돌려줘요."""
+    n = len(items)
+    if n:
+        save(list(items), prev_path or PREV_FILE)
+    items.clear()
+    save(items, path, day=today)
+    return n
+
+
+def stamp_day(items, today, path=None):
+    """비우지 않고 날짜만 오늘로 적어 둬요 (처음 켰을 때, 자동 비우기를 껐을 때)."""
+    save(items, path, day=today)
 
 
 def valid_time(t):
@@ -46,12 +79,18 @@ def load(path=None):
         return []
 
 
-def save(items, path=None):
+def save(items, path=None, day=None):
+    """day 를 주지 않으면 파일에 적혀 있던 날짜를 그대로 이어 적어요."""
     path = path or TODO_FILE
     tmp = str(path) + ".tmp"
+    if day is None:
+        day = load_day(path)
     try:
+        data = {"items": items}
+        if day:
+            data["day"] = day
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"items": items}, f, ensure_ascii=False, indent=1)
+            json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
         return True
     except OSError:
