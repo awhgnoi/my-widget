@@ -45,6 +45,11 @@ def compute_geo(cfg, rows=None):
             over = (y0 + rows[3] * pitch - g) - (sg.height() - 8)
             if over > 0:
                 y0 -= over
+    if prof.get("valign") == "bottom" and rows:                  # 아래쪽에 붙임: 쓰는 줄의 아랫변이 화면 아래 여백(margin_top) 만큼 위에 오게
+        pitch = rh + g
+        block = (rows[1] - rows[0]) * pitch - g
+        top = max(8, sg.height() - round(prof["margin_top"]) - block)
+        y0 = top - rows[0] * pitch
     return Geo(screen, s, cw, rh, g, x0, y0, key, "left" if prof.get("side") == "left" else "right")
 
 

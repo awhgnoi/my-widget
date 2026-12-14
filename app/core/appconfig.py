@@ -23,6 +23,7 @@ DEFAULT_CONFIG = {
     "scale_pct": 100,              # 위 값이 켜져 있을 때 배율(%)
     "bar_gap": 10,                 # 흰색 바와 화면 가장자리 사이 거리(px)
     "bar_shift": 0,                # 흰색 바를 위젯 세로 중심에서 아래로(+)/위로(-) 옮기는 거리(px)
+    "widget_on": True,             # 오른쪽 위젯 켜기/끄기 (끄면 위젯·흰색 막대·모서리 배터리 팝업이 모두 나타나지 않아요. 독은 따로예요)
     "show_bar": True,              # 위젯을 여는 자리(화면 옆 가장자리)에 항상 보이는 흰색 세로 바
     "auto_update": True,           # 켜면 아래 저장소에 새 버전이 올라올 때 자동으로 고쳐요
     "update_repo": "awhgnoi/my-widget",             # 깃허브 저장소 "아이디/저장소이름" (공개 저장소만)
@@ -44,7 +45,7 @@ DEFAULT_CONFIG = {
         {"name": "회사", "query": "서울 서초구 양재동", "lat": None, "lon": None},
         {"name": "집", "query": "서울 동대문구 휘경동", "lat": None, "lon": None},
     ],
-    # 해상도별 설정 (키 = "가로x세로"). scale "auto" = 화면의 긴 쪽 / 1920 (세로 모니터도 같은 크기로 보이게). side = right/left (위젯을 붙일 쪽). valign = center(박스가 쓰는 줄을 화면 세로 가운데에) / top(위 여백 margin_top 만큼 띄워 위에 붙임)
+    # 해상도별 설정 (키 = "가로x세로"). scale "auto" = 화면의 긴 쪽 / 1920 (세로 모니터도 같은 크기로 보이게). side = right/left (위젯을 붙일 쪽). valign = center(박스가 쓰는 줄을 화면 세로 가운데에) / top(위 여백 margin_top 만큼 띄워 위에 붙임) / bottom(아래 여백 margin_top 만큼 띄워 아래에 붙임)
     "profiles": {
         "1920x1080": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 0, "valign": "center"},
         "2560x1440": {"margin_right": 20, "margin_top": 40, "scale": "auto", "default_place": 1, "valign": "center"},
@@ -69,9 +70,9 @@ DEFAULT_CONFIG = {
              "v_anchor": "bottom", "h_anchor": "center", "drawer_dir": "auto", "drag_move": True, "clock_pct": 130, "icon_shadow": 45,
              "win_hold_ms": 600, "win_double_ms": 400, "win_open": "both", "bt_hold_ms": 600, "music_marquee": True, "music_marquee_speed": "normal", "search_pos": "dock", "search_dx": 0, "search_dy": 0,
              "status_h": "right", "status_v": "bottom", "status_always": False, "status_tray": True, "hide_tiled": True, "uncover_ms": 1000},   # 독(화면 아래 가운데 앱 막대). hide_mode: fullscreen=앞 창이 화면을 꽉 채우면 내려감 / always=항상 자동 숨김 / never=항상 보임. wake_ms·wake_w·wake_h=화면 아래에서 독을 부르는 데 머무는 시간(ms)·가로(px)·세로(px), show_ms·hide_ms=올라오고 내려가는 시간(ms), bottom_gap=기준 가장자리에서 떨어진 거리(px, 음수 가능), v_anchor=bottom/top/center, h_anchor=center/left/right, offset_x=가로 옮김(px), drawer_dir=auto/up/down(서랍·팝업이 열리는 방향), drag_move=독 판을 끌어 옮기기, clock_pct=시계 글자 크기(%), icon_shadow=아이콘 그림자 세기(0~100), win_hold_ms·bt_hold_ms=윈도우 키·` 키 길게 누르는 시간(ms), win_double_ms=윈도우 키를 두 번 누르는 간격(ms), win_open=검색창 여는 방법 hold/double/both, music_marquee·music_marquee_speed=음악 창의 긴 제목 흐르기·속도(slow/normal/fast), search_pos=dock/center/top·search_dx·search_dy=검색창 위치, status_h·status_v=상태 막대 기준 모서리, status_always=독이 내려가도 상태 막대는 보이기, status_tray=트레이 단추, hide_tiled=창을 나란히 붙여 화면을 채우면 숨김, uncover_ms=꽉 채운 창에서 다른 창으로 넘어갈 때 독이 올라오기까지 기다리는 시간(ms), drawer_handle: show/hover/off, preview_minimized=최소화 창도 마지막 모습으로 미리보기, status_gap·status_pad=상태 막대 칸 사이·바깥 여백, status_right·status_bottom=상태 막대의 화면 오른쪽·아래 여백(px, -1=자동으로 위젯 오른쪽 끝·독 높이에 맞춤). 그 밖: 켜기, 크기(%), 화면 가로에서 차지할 수 있는 최대 비율(%), 독이 켜진 동안 윈도우 작업 표시줄 숨기기(끝낼 때 되돌려요), 윈도우 키 단독 입력으로 시작 메뉴 대신 독 쓰기(한 번=독 나타남, 길게·두 번=검색창), ` 키로 위젯 열기·닫기, 오른쪽 아래 상태 막대(배터리·소리), 항상 자동으로 숨기기, 숨기까지 걸리는 시간(초), 미리보기가 뜨기까지(ms), 다운로드 최근 파일 개수
-    "todo": {"daily_reset": True},   # 할 일: 날이 바뀌면(자정) 목록을 비워요 (어제 목록은 todo_prev.json 에 하루치 남겨요). 메모는 비우지 않아요
+    "todo": {"keep_days": 3},         # 할 일: 지난 날짜의 일은 완료(취소선)로 바뀌어 keep_days 일 남아 있다가 지워져요 (오늘·미래의 일은 그대로). 메모는 건드리지 않아요
     "chime": {"on": True, "hold_sec": 5.0, "anim_ms": 350, "size_pct": 100, "shake": True,
-                "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "fade_ms": 600},   # 알림(정시·할 일·에어팟 공통): 켜기, 머무는 시간(초), 들어오는 시간(ms), 크기(%), 들어온 뒤 떨리기, 사라지는 시간(ms). 자리는 늘 상태 막대 위 오른쪽 맞춤
+                "times_on": True, "times": [], "bg_color": "", "text_color": "", "bg_opacity": 94, "fade_ms": 600, "time_fmt": "ampm"},   # 알림(정시·할 일·에어팟 공통): 시간 표시 time_fmt = ampm(오전/오후 12시간) / h24(24시간) / follow(위젯 시계 설정을 따름), 켜기, 머무는 시간(초), 들어오는 시간(ms), 크기(%), 들어온 뒤 떨리기, 사라지는 시간(ms). 자리는 늘 상태 막대 위 오른쪽 맞춤
 }
 
 
@@ -150,7 +151,7 @@ def _fix_profiles(cfg):
         if not isinstance(prof, dict):
             del profs[key]
             continue
-        if prof.get("valign") not in (None, "top", "center"):
+        if prof.get("valign") not in (None, "top", "center", "bottom"):
             del prof["valign"]
         for name in ("margin_right", "margin_top"):
             if name in prof:

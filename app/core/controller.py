@@ -72,7 +72,7 @@ class Controller(QObject):
     LIVE_KEYS = frozenset({"auto_update", "update_repo", "update_branch", "update_hours", "backup_keep",
                            "calendar_refresh_min", "weather_refresh_min", "resize_anim_ms", "fade_in_ms", "fade_out_ms",
                            "hide_delay_sec", "trigger_height", "page_on_show", "suppress", "app_paths", "weather_url",
-                           "fetch_media", "show_bar", "bar_gap", "bar_shift", "chime", "airpods", "dock", "weather_model", "weather_kma_key"})
+                           "fetch_media", "show_bar", "widget_on", "bar_gap", "bar_shift", "chime", "airpods", "dock", "weather_model", "weather_kma_key"})
 
     def __init__(self, cfg, holidays):
         super().__init__()
@@ -106,6 +106,13 @@ class Controller(QObject):
         self.vol = media.VolumeController()
         self.vstate = (-1, False)
         self.todo_items = todo_store.load()
+        try:                                              # 켤 때 한 번: 날짜 없는 옛 항목은 오늘로, 지난 일은 완료로, 보관 일수를 넘긴 것은 삭제, 날짜·시간 순 정렬
+            _n = datetime.now()
+            todo_store.tidy(self.todo_items, _n, int((cfg.get("todo") or {}).get("keep_days", 3)))
+            todo_store.sort_items(self.todo_items, todo_store.today_str(_n))
+            todo_store.save(self.todo_items)
+        except Exception as exc:                          # noqa: BLE001
+            print("할 일 정리 실패:", exc)
         self.todo_pop = None
         self.dock = None                                # 화면 아래 가운데 독 (sync_dock 이 만들어요)
         self.vol.state.connect(self.on_volume)
@@ -282,22 +289,19 @@ class Controller(QObject):
         card.setParent(parent)
         return card
 
-    def todo_daily_check(self, now):
-        """날이 바뀌었으면 할 일을 비워요 (설정 '매일 비우기'가 켜져 있을 때). 처음이거나 꺼져 있으면 날짜만 적어 둬요."""
+    def todo_tidy(self, now, force=False):
+        """날짜 정리 (분마다·시작할 때): 지난 날짜의 할 일은 완료로, 보관 일수(설정 todo.keep_days, 기본 3일)를 넘기면 삭제해요.
+        입력 중에는 목록 번호가 바뀌지 않게 건너뛰어요."""
+        if not force and (self.todo_pop is not None or getattr(getattr(self, "dock", None), "memo_pop", None) is not None):
+            return False
+        keep = int((self.cfg.get("todo") or {}).get("keep_days", 3))
         today = todo_store.today_str(now)
-        last = todo_store.load_day()
-        if last == today:
-            return
-        if not last or not self.cfg.get("todo", {}).get("daily_reset", True):
-            todo_store.stamp_day(self.todo_items, today)
-            return
-        n = todo_store.rollover(self.todo_items, today)
-        for v in self.views.get("todo", []):
-            try:
-                v.set_items(self.todo_items)
-            except RuntimeError:
-                pass
-        print(f"할 일: 날이 바뀌어 {n}개를 비웠어요 (어제 목록은 todo_prev.json)")
+        ch = todo_store.tidy(self.todo_items, now, keep)
+        if force and todo_store.sort_items(self.todo_items, today):
+            ch = True
+        if ch:
+            self.todo_changed()
+        return ch
 
     def todo_changed(self):
         """할 일이 바뀌면 저장하고 떠 있는 모든 카드에 반영해요."""
@@ -520,7 +524,7 @@ class Controller(QObject):
                 self.show_chime(now, title="시간 알림")
         if key != getattr(self, "_todo_key", None):                              # 분이 바뀔 때마다 한 번: 시간이 된 할 일 알림
             self._todo_key = key
-            self.todo_daily_check(now)
+            self.todo_tidy(now)
             due = todo_store.due(self.todo_items, now)
             if due:
                 todo_store.save(self.todo_items)                                  # '알림 보냄' 표시를 저장 (다시 켜도 또 울리지 않게)
@@ -572,12 +576,17 @@ class Controller(QObject):
         ch = self.cfg.get("chime", {})
         try:
             self.todo_alert.show_todo(now or datetime.now(), items[0]["text"].split("\n")[0], len(items), self.geo.screen, self.geo.scale,
-                                      float(ch.get("hold_sec", 5.0)), int(ch.get("anim_ms", 350)), self.cfg.get("clock_24h", False),
+                                      float(ch.get("hold_sec", 5.0)), int(ch.get("anim_ms", 350)), self.chime_h24(ch),
                                       int(ch.get("size_pct", 100)),
                                       bg=ch.get("bg_color", ""), fg=ch.get("text_color", ""), opacity=int(ch.get("bg_opacity", 94)),
                                       fade_ms=int(ch.get("fade_ms", 600)), anchor=self.notice_anchor(), shake=bool(ch.get("shake", True)))
         except Exception as exc:                              # noqa: BLE001
             print("할 일 알림 표시 실패:", exc)
+
+    def chime_h24(self, ch=None):
+        """알림 시간을 24시간으로 보일까: 설정 time_fmt (ampm 기본 / h24 / follow=위젯 시계 설정)."""
+        f = (ch if ch is not None else self.cfg.get("chime", {})).get("time_fmt", "ampm")
+        return bool(self.cfg.get("clock_24h", False)) if f == "follow" else f == "h24"
 
     def show_chime(self, now=None, hold=None, anim=None, size=None, conf=None, title="정시 알림"):
         """알림을 띄워요. hold·anim·size 나 conf(설정 묶음)를 주면 저장된 설정 대신 그 값을 써요 (설정창 '미리 보기')."""
@@ -586,7 +595,7 @@ class Controller(QObject):
             hold = float(ch.get("hold_sec", 5.0)) if hold is None else float(hold)
             anim = int(ch.get("anim_ms", 350)) if anim is None else int(anim)
             size = int(ch.get("size_pct", 100)) if size is None else int(size)
-            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.cfg.get("clock_24h", False), size,
+            self.chime.show_at(now or datetime.now(), self.geo.screen, self.geo.scale, hold, anim, self.chime_h24(ch), size,
                                title, ch.get("bg_color", ""), ch.get("text_color", ""), int(ch.get("bg_opacity", 94)),
                                int(ch.get("fade_ms", 600)), anchor=self.notice_anchor(), shake=bool(ch.get("shake", True)))
         except Exception as exc:                              # noqa: BLE001
@@ -652,7 +661,7 @@ class Controller(QObject):
         """화면 가장자리(위젯을 붙인 쪽, 오른쪽/왼쪽)에 세로 흰색 안내 막대를 둬요. 위젯 세로 중심에 맞추고 길이는 위젯 높이의 2/3예요 (설정에서 끌 수 있어요)."""
         from topbar import TopBar
         home = self.home()
-        if not self.cfg.get("show_bar", True) or home not in self.windows:
+        if not self.cfg.get("show_bar", True) or not self.widget_on() or home not in self.windows:
             if getattr(self, "bar", None):
                 self.bar.anim.stop()
                 self.bar.want, self.bar._a = False, 0.0
@@ -676,7 +685,7 @@ class Controller(QObject):
     def bar_follow(self):
         """위젯이 나타나 있으면 흰색 막대는 페이드 아웃, 위젯이 없으면 페이드 인."""
         bar = getattr(self, "bar", None)
-        if bar is None or not self.cfg.get("show_bar", True):
+        if bar is None or not self.cfg.get("show_bar", True) or not self.widget_on():
             return
         bar.fade(self.shown is None and not self.editor)
 
@@ -731,7 +740,33 @@ class Controller(QObject):
         self.sup = (now, bool(why))
         return self.sup[1]
 
+    def widget_on(self):
+        """오른쪽 위젯이 켜져 있는가 (설정 '위젯 켜기', 독 우클릭 메뉴). 꺼져 있으면 위젯·흰 막대·모서리 팝업이 나타나지 않아요."""
+        return bool(self.cfg.get("widget_on", True))
+
+    def toggle_widget(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["widget_on"] = not self.widget_on()
+        QTimer.singleShot(0, lambda: self.apply_config(cfg))
+
+    def _widget_off_tick(self):
+        """위젯이 꺼져 있는 동안: 떠 있는 것을 모두 내려요."""
+        if self.shown in self.windows:
+            self.windows[self.shown].disappear()
+        self.shown = None
+        self.pinned = None
+        for h in getattr(self, "hovers", {}).values():
+            h.disappear()
+        bar = getattr(self, "bar", None)
+        if bar is not None and bar.isVisible():
+            bar.anim.stop()
+            bar.want, bar._a = False, 0.0
+            bar.hide()
+
     def poll(self):
+        if not self.widget_on() and not self.editor:
+            self._widget_off_tick()
+            return
         self.bar_follow()
         if self.editor:
             return
@@ -866,6 +901,7 @@ class Controller(QObject):
                     acts[a] = ("place", i)
             m.addSeparator()
         acts[m.addAction("자동으로 숨기기" if self.pinned else "항상 보이기")] = ("pin", win.name)
+        acts[m.addAction("위젯 끄기")] = ("widget_off",)
         m.addSeparator()
         acts[m.addAction("전체 설정")] = ("settings",)
         acts[m.addAction("위치 설정")] = ("edit", "full")
@@ -899,6 +935,8 @@ class Controller(QObject):
             self.pinned = None if self.pinned else k[1]
         elif k[0] == "settings":
             self.open_settings()
+        elif k[0] == "widget_off":
+            self.toggle_widget()
         elif k[0] == "refresh":
             self.refresh_all()
         elif k[0] == "quit":
@@ -1057,20 +1095,28 @@ class Controller(QObject):
             self.pinned = home
 
     def toggle_pin(self, name):
+        if not self.widget_on():
+            self.notify("위젯", "위젯이 꺼져 있어요 (독 우클릭 > 위젯 켜기, 또는 설정 > 나타남·숨김).")
+            return
         if name not in self.windows:
             self.notify("위젯", f"{SET_LABEL[name]} 위젯이 꺼져 있어요 (설정 > 일반).")
             return
         self.pinned = None if self.pinned == name else name
 
     # ───────────── 설정창 ─────────────
-    def open_settings(self):
+    def open_settings(self, page=None):
+        """전체 설정창. page 를 주면(예: "독 기본", "상태 막대") 그 쪽 화면으로 열어요."""
         from settings_dialog import SettingsDialog
         if self.settings:
+            if page:
+                self.settings.select_page(page)
             self.settings.raise_()
             self.settings.activateWindow()
             return
         dlg = self.settings = SettingsDialog(self)
         dlg.finished.connect(lambda *_: self._settings_closed(dlg))
+        if page:
+            dlg.select_page(page)
         dlg.show()
 
     def _settings_closed(self, dlg=None):
