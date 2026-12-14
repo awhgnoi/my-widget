@@ -84,20 +84,67 @@ def draw_chip(p, rect, text, done=False):
     draw_text(p, rect, text, 10, T.text3 if done else T.accent_text, True, Qt.AlignCenter, elide=False)
 
 
-PANEL_H = 74.0
+PANEL_H = 112.0
+DAYS_KO = "월화수목금토일"
 
 
-def draw_time_panel(p, w, h, tm, hits):
-    """입력 중일 때 아래에 나오는 알림 시간 줄: 시·분 상자(위쪽 절반 누르면 +, 아래쪽 절반은 -), +10분/+30분/+1시간, 지우기."""
+def date_text(d):
+    """"2026-12-15" → "12월 15일 (화)". 읽지 못하면 그대로."""
+    try:
+        from todo_store import parse_date
+        x = parse_date(d)
+        return f"{x.month}월 {x.day}일 ({DAYS_KO[x.weekday()]})"
+    except (ValueError, TypeError, IndexError):
+        return str(d)
+
+
+def chip_label(it_date, tm, today):
+    """줄 오른쪽 알약의 글자: 오늘이면 시간만, 다른 날이면 '12/18 17:00' 또는 '12/18'."""
+    if it_date and it_date != today:
+        try:
+            m, d = int(it_date[5:7]), int(it_date[8:10])
+            return f"{m}/{d} {tm}" if tm else f"{m}/{d}"
+        except (ValueError, IndexError):
+            pass
+    return tm or ""
+
+
+def draw_time_panel(p, w, h, tm, hits, date=None):
+    """입력 중일 때 아래에 나오는 줄: 위쪽 = 날짜(◀ ▶ 로 하루씩, 오늘·내일·+7일), 아래쪽 = 알림 시간 (시·분 상자, +10분/+30분/+1시간, 지우기)."""
     y = h - PANEL_H - 4
     p.setPen(Qt.NoPen)
     p.setBrush(with_alpha(T.text, 12))
     p.drawRoundedRect(QRectF(0, y, w, PANEL_H), 12, 12)
-    draw_text(p, QRectF(12, y + 7, 80, 18), "알림 시간", 11, T.text3, False, Qt.AlignLeft | Qt.AlignVCenter)
+    # 날짜 줄
+    draw_text(p, QRectF(12, y + 8, 40, 22), "날짜", 11, T.text3, False, Qt.AlignLeft | Qt.AlignVCenter)
+    dbox = QRectF(48, y + 7, 138, 24)
+    p.setPen(Qt.NoPen)
+    p.setBrush(with_alpha(T.text, 18))
+    p.drawRoundedRect(dbox, 9, 9)
+    draw_text(p, dbox, date_text(date) if date else "--", 11.5, T.text_hi, True, Qt.AlignCenter, elide=False)
+    p.setPen(QPen(with_alpha(T.text3, 190), 1.4, Qt.SolidLine, Qt.RoundCap))
+    cy = dbox.center().y()
+    p.drawLine(QPointF(dbox.left() + 11, cy - 4), QPointF(dbox.left() + 7, cy)); p.drawLine(QPointF(dbox.left() + 7, cy), QPointF(dbox.left() + 11, cy + 4))
+    p.drawLine(QPointF(dbox.right() - 11, cy - 4), QPointF(dbox.right() - 7, cy)); p.drawLine(QPointF(dbox.right() - 7, cy), QPointF(dbox.right() - 11, cy + 4))
+    hits.append((QRectF(dbox.left(), dbox.top(), 24, dbox.height()), ("dd", -1)))
+    hits.append((QRectF(dbox.right() - 24, dbox.top(), 24, dbox.height()), ("dd", 1)))
+    hits.append((QRectF(dbox.left() + 24, dbox.top(), dbox.width() - 48, dbox.height()), ("dd", 0)))
+    x = dbox.right() + 8
+    for label, days in (("오늘", 0), ("내일", 1), ("+7일", 7)):
+        tw = len(label) * 9 + 14
+        r = QRectF(x, y + 9, tw, 20)
+        p.setPen(Qt.NoPen)
+        p.setBrush(with_alpha(T.text, 14))
+        p.drawRoundedRect(r, 10, 10)
+        draw_text(p, r, label, 10.5, T.text2, False, Qt.AlignCenter, elide=False)
+        hits.append((r, ("dchip", days)))
+        x += tw + 5
+    y += 36                                                          # 아래는 알림 시간 줄 (예전과 같은 모양)
+    draw_text(p, QRectF(12, y + 3, 80, 18), "알림 시간", 11, T.text3, False, Qt.AlignLeft | Qt.AlignVCenter)
     hh, mm = (tm.split(":") if tm else ("--", "--"))
     x = 12.0
     for key, val in (("th", hh), ("tm", mm)):
-        box = QRectF(x, y + 28, 50, 36)
+        box = QRectF(x, y + 22, 50, 36)
         p.setPen(Qt.NoPen)
         p.setBrush(with_alpha(T.text, 18))
         p.drawRoundedRect(box, 9, 9)
@@ -110,12 +157,12 @@ def draw_time_panel(p, w, h, tm, hits):
         hits.append((QRectF(box.x(), box.center().y(), box.width(), box.height() / 2), (key, -1)))
         x += 50
         if key == "th":
-            draw_text(p, QRectF(x, y + 28, 14, 36), ":", 18, T.text3, True, Qt.AlignCenter, elide=False)
+            draw_text(p, QRectF(x, y + 22, 14, 36), ":", 18, T.text3, True, Qt.AlignCenter, elide=False)
             x += 14
     x += 12
     for label, mins in (("+10분", 10), ("+30분", 30), ("+1시간", 60)):
         tw = len(label) * 9 + 16
-        r = QRectF(x, y + 35, tw, 22)
+        r = QRectF(x, y + 29, tw, 22)
         p.setPen(Qt.NoPen)
         p.setBrush(with_alpha(T.text, 14))
         p.drawRoundedRect(r, 11, 11)
@@ -123,22 +170,24 @@ def draw_time_panel(p, w, h, tm, hits):
         hits.append((r, ("chip", mins)))
         x += tw + 6
     if tm:
-        r = QRectF(w - 30, y + 6, 22, 22)
+        r = QRectF(w - 30, y + 0, 22, 22)
         p.setPen(QPen(with_alpha(T.text3, 200), 1.5, Qt.SolidLine, Qt.RoundCap))
         c = r.center()
         p.drawLine(QPointF(c.x() - 4, c.y() - 4), QPointF(c.x() + 4, c.y() + 4))
         p.drawLine(QPointF(c.x() + 4, c.y() - 4), QPointF(c.x() - 4, c.y() + 4))
         hits.append((r, ("tclear", 0)))
-    hits.append((QRectF(0, y, w, PANEL_H), ("panel", 0)))          # 줄 바탕을 눌러도 팝업이 닫히지 않게
+    hits.append((QRectF(0, y - 36, w, PANEL_H), ("panel", 0)))          # 줄 바탕을 눌러도 팝업이 닫히지 않게
 
 
 def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False,
               timed=True, bullet="circle", tabs=None, tab_idx=0):
     """목록 전체를 (0,0)-(w,h) 안에 그려요.
-    items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간]).
+    items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택), "date": "YYYY-MM-DD"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간[, 날짜]]).
     timed=False 면 알림 시간 칩을 그리지 않고, bullet="dot" 이면 동그라미(완료 체크) 대신 작은 점을 그려요 (메모용).
     tabs = ["메모", "할 일"] 처럼 주면 제목 자리에 면 이름 알약을 그리고(누르면 ("tab", 번호)), tab_idx 번째가 선택된 면이에요."""
     done_n = sum(1 for it in items if it.get("done"))
+    from todo_store import today_str
+    today = today_str()
     plus = QRectF(0, 0, 30, 22)
     draw_plus(p, plus)
     if hits is not None:
@@ -173,9 +222,12 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
         editing = edit is not None and edit[0] == idx
         text = edit[1] if editing else it.get("text", "")
         tm = (edit[2] if len(edit) > 2 else None) if editing else it.get("time")      # 알림 시간 (없으면 None)
+        dt = (edit[3] if len(edit) > 3 else None) if editing else it.get("date")      # 날짜 (없으면 None)
         if not timed:
-            tm = None
-        text_w = full_w - (CHIP_W + 6 if tm else 0)
+            tm, dt = None, None
+        label = chip_label(dt, tm, today) if (tm or dt) else ""
+        chip_w = max(CHIP_W, QFontMetrics(font(10, True)).horizontalAdvance(label) + 16) if label else 0.0
+        text_w = full_w - (chip_w + 6 if label else 0)
         rh = row_height(text if text else " ", px, text_w)
         if y + 20 > h:
             break
@@ -196,8 +248,8 @@ def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, titl
                 hits.append((QRectF(text_x, y, full_w, rh), ("edit", idx)))
             else:
                 hits.append((QRectF(0, y, w, rh), ("edit", idx)))
-        if tm:
-            draw_chip(p, QRectF(w - CHIP_W - 2, y + ROW_PAD, CHIP_W, 18), tm, done)
+        if label:
+            draw_chip(p, QRectF(w - chip_w - 2, y + ROW_PAD, chip_w, 18), label, done)
         col = with_alpha(T.text3, 150) if done else T.text_hi
         lines = wrap_lines(text, px, text_w)
         for i, ln in enumerate(lines if not (editing and real_editor) else []):
