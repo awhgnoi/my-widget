@@ -133,16 +133,32 @@ def draw_time_panel(p, w, h, tm, hits):
 
 
 def draw_todo(p, w, h, items, px=12.5, edit=None, caret_on=True, hits=None, title="할 일", rects=None, real_editor=False,
-              timed=True, bullet="circle"):
+              timed=True, bullet="circle", tabs=None, tab_idx=0):
     """목록 전체를 (0,0)-(w,h) 안에 그려요.
     items = [{"text": 글, "done": 완료 여부, "time": "HH:MM"(선택)}], edit = (항목 번호 또는 None=새 항목, 입력 중인 글[, 알림 시간]).
-    timed=False 면 알림 시간 칩을 그리지 않고, bullet="dot" 이면 동그라미(완료 체크) 대신 작은 점을 그려요 (메모용)."""
+    timed=False 면 알림 시간 칩을 그리지 않고, bullet="dot" 이면 동그라미(완료 체크) 대신 작은 점을 그려요 (메모용).
+    tabs = ["메모", "할 일"] 처럼 주면 제목 자리에 면 이름 알약을 그리고(누르면 ("tab", 번호)), tab_idx 번째가 선택된 면이에요."""
     done_n = sum(1 for it in items if it.get("done"))
     plus = QRectF(0, 0, 30, 22)
     draw_plus(p, plus)
     if hits is not None:
         hits.append((plus, "add"))
-    draw_text(p, QRectF(38, 0, w - 38 - 50, 22), title, 13, T.text_hi, True)
+    if tabs:
+        tx = 38.0
+        fm_tab = QFontMetrics(font(12.5, True))
+        for ti, tname in enumerate(tabs):
+            tw = fm_tab.horizontalAdvance(tname) + 22
+            tr = QRectF(tx, 0, tw, 22)
+            if ti == tab_idx:
+                p.setPen(Qt.NoPen)
+                p.setBrush(with_alpha(T.accent, 46))
+                p.drawRoundedRect(tr, 11, 11)
+            draw_text(p, tr, tname, 12.5, T.text_hi if ti == tab_idx else T.text3, ti == tab_idx, Qt.AlignHCenter | Qt.AlignVCenter, elide=False)
+            if hits is not None:
+                hits.append((tr, ("tab", ti)))
+            tx += tw + 4
+    else:
+        draw_text(p, QRectF(38, 0, w - 38 - 50, 22), title, 13, T.text_hi, True)
     if items and bullet == "circle":
         draw_text(p, QRectF(w - 60, 0, 60, 22), f"{done_n}/{len(items)}", 10.5, T.text3, False, Qt.AlignRight | Qt.AlignVCenter)
     y = 28.0
