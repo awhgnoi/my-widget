@@ -1,6 +1,8 @@
 """마우스를 화면 오른쪽 아래 모서리에 올렸을 때만 나타나는 작은 위젯 창 (배터리).
 평소에는 숨어 있고, 마우스가 벗어나면 잠시 뒤 사라져요. 안의 내용은 위젯의 박스(Card)를 그대로 써요.
 (화면 위쪽 가운데에서 나오던 시계는 독이 올라오는 자리와 겹쳐 서로 번갈아 뜨는 문제가 있어서 없앴어요.)"""
+import time
+
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt
 from PySide6.QtWidgets import QWidget
 
@@ -33,6 +35,7 @@ class HoverPopup(QWidget):
         self.fade.finished.connect(self._faded)
         self.setWindowOpacity(0.0)
         self.on = False                                                          # 나타나 있어야 하는 상태인가
+        self.anchor = None                                                       # 독 상태 막대에서 눌러 열었을 때 그 막대의 범위 (이 위·아래에 붙여요)
         self.place()
 
     @property
@@ -44,6 +47,14 @@ class HoverPopup(QWidget):
         scr = self.ctl.geo.screen
         ag = scr.availableGeometry()
         m = max(6, round(10 * self.ctl.geo.scale))
+        a = self.anchor
+        if a is not None:                                                        # 상태 막대 바로 위 (자리가 없으면 아래), 막대의 오른쪽 끝에 맞춰요
+            x = min(max(a.right() + 1 - self.cw, ag.left() + m), ag.right() + 1 - m - self.cw)
+            y = a.top() - m - self.ch
+            if y < ag.top() + m:
+                y = a.bottom() + 1 + m
+            self.move(x - self.sh, y - self.sh)
+            return
         x = ag.right() + 1 - m - self.cw                                         # 오른쪽 아래: 작업표시줄 위에 붙여요
         y = ag.bottom() + 1 - m - self.ch
         self.move(x - self.sh, y - self.sh)
@@ -70,9 +81,19 @@ class HoverPopup(QWidget):
             self.show()
         self._fade(1.0, int(self.ctl.cfg.get("fade_in_ms", 200)))
 
+    def appear_at(self, rect, grace=4.0):
+        """상태 막대의 배터리 칸을 눌러 열기: rect(상태 막대) 옆에 띄우고, 마우스가 없어도 grace 초는 그대로 둬요."""
+        self.anchor = QRect(rect)
+        self._last = time.monotonic() + float(grace)
+        if self.on:
+            self.place()
+        else:
+            self.appear()
+
     def disappear(self):
         if not self.on:
             return
+        self.anchor = None
         self.on = False
         self._fade(0.0, int(self.ctl.cfg.get("fade_out_ms", 200)))
 

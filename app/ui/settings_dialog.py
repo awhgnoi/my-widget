@@ -432,6 +432,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.chime_op.setValue(int(ch.get("bg_opacity", 94)))
         self.chime_shake = UI.Switch()
         self.chime_shake.setChecked(bool(ch.get("shake", True)))
+        self.todo_daily = UI.Switch()
+        self.todo_daily.setChecked(bool((self.ctl.cfg.get("todo") or {}).get("daily_reset", True)))
         self.chime_fade = QDoubleSpinBox()
         self.chime_fade.setRange(0.1, 5.0)
         self.chime_fade.setSingleStep(0.1)
@@ -442,6 +444,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(f6, "정해 둔 시간에도 알림", self.sw_times, "아래 목록에 넣은 시각(예: 12:30)에도 같은 알림을 띄워요.")
         UI.row(f6, "알림 시각 목록", trow, "시각을 고르고 '시간 추가'를 누르세요. 여러 개 넣을 수 있고, 저장하면 적용돼요.")
         UI.row(f6, "크기", self.chime_size, "알림 상자의 크기예요 (위젯 크기에 이 비율을 곱해요). 100%가 기본이에요.")
+        UI.row(f6, "할 일 매일 비우기", self.todo_daily, "자정이 지나 날이 바뀌면 할 일 목록을 비워요. 어제 목록은 todo_prev.json 에 하루치만 남아요. 메모는 비우지 않아요. 끄면 직접 지울 때까지 남아요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
         fold6 = UI.Fold()
@@ -1034,6 +1037,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["page_on_show"] = self.page_pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
         c["dock"] = {**DEFAULT_CONFIG["dock"], **(self.ctl.cfg.get("dock") or {}), **self.dock_conf()}
+        c["todo"] = {**DEFAULT_CONFIG["todo"], **(self.ctl.cfg.get("todo") or {}), "daily_reset": self.todo_daily.isChecked()}
         c["hover"] = self.hv_conf()
         c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(), "maximized": self.sw_maximized.isChecked(),

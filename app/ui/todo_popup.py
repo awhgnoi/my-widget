@@ -47,11 +47,16 @@ def default_time(now=None):
 
 class TodoPopup(QWidget):
     def __init__(self, ctl, anchor_rect, items, on_change, add=False, on_closed=None, title="할 일", timed=True, bullet="circle",
-                 place="center"):
-        """title/timed/bullet: 메모 창으로 쓸 때 (제목, 알림 시간 없음, 점 모양). place="above"/"below": 기준 자리 위쪽/아래쪽에 떠요 (독의 타일용)."""
+                 place="center", tabs=None, tab=0, on_tab=None):
+        """title/timed/bullet: 메모 창으로 쓸 때 (제목, 알림 시간 없음, 점 모양). place="above"/"below": 기준 자리 위쪽/아래쪽에 떠요 (독의 타일용).
+        tabs: 여러 면을 둘 때 [{"title", "items", "on_change", "timed", "bullet"}, ...] (독의 '메모 | 할 일'). tab = 처음 보일 면, on_tab(번호) = 면을 바꿀 때 부르는 함수."""
         super().__init__()
         self.ctl, self.items, self.on_change, self.on_closed = ctl, items, on_change, on_closed
         self.title, self.timed, self.bullet = title, timed, bullet
+        self.tabs, self.tab, self.on_tab = (list(tabs) if tabs else None), 0, on_tab
+        if self.tabs:
+            self.tab = max(0, min(len(self.tabs) - 1, int(tab)))
+            self._apply_tab()
         self.k = ctl.geo.scale
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -97,6 +102,22 @@ class TodoPopup(QWidget):
         QTimer.singleShot(1200, self._never_active)
         if add:
             QTimer.singleShot(0, lambda: self.begin_edit(None))
+
+    def _apply_tab(self):
+        t = self.tabs[self.tab]
+        self.items, self.on_change = t["items"], t["on_change"]
+        self.title, self.timed, self.bullet = t.get("title", ""), t.get("timed", True), t.get("bullet", "circle")
+
+    def set_tab(self, i):
+        """면 바꾸기: 입력 중인 글을 저장한 뒤 다른 면의 목록을 보여줘요."""
+        if not self.tabs or i == self.tab or not (0 <= i < len(self.tabs)):
+            return
+        self.commit()
+        self.tab = i
+        self._apply_tab()
+        if self.on_tab:
+            self.on_tab(i)
+        self.update()
 
     # --- 열고 닫는 애니메이션 ---
     def _run(self, a, b, ms):
@@ -253,7 +274,8 @@ class TodoPopup(QWidget):
         p.setOpacity(max(0.0, min(1.0, (self.t - 0.15) / 0.5)))
         end_w = (self.end.width() - 28 * k) / k
         draw_todo(p, min(w, end_w) if self.t < 1 else w, h, self.items, PX, self._edit_state(), False, self.hits, title=self.title,
-                  rects=self.rects, real_editor=True, timed=self.timed, bullet=self.bullet)
+                  rects=self.rects, real_editor=True, timed=self.timed, bullet=self.bullet,
+                  tabs=[t["title"] for t in self.tabs] if self.tabs else None, tab_idx=self.tab)
         if self.ed is not None and self.timed:
             self.hits[:0] = []                                   # (패널 칸이 목록 칸보다 먼저 눌리도록 앞에 넣어요)
             panel = []
@@ -278,7 +300,9 @@ class TodoPopup(QWidget):
         if isinstance(name, tuple) and name[0] in ("th", "tm", "chip", "tclear"):
             self.time_action(name[0], name[1])
             return
-        if name == "add":
+        if isinstance(name, tuple) and name[0] == "tab":
+            self.set_tab(name[1])
+        elif name == "add":
             self.begin_edit(None)
         elif isinstance(name, tuple) and name[0] == "check":
             self.commit()
