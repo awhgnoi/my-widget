@@ -736,6 +736,17 @@ class DockController(QObject):
             self.set_visible(want)
         if not near and not self.drag and self.view.press is None and self.view.hover is not None and self.vis_target:
             self.view._set_hover(None)
+        pv = self.preview
+        if pv.on and not self.drag and self.view.press is None and not self.in_menu:      # 마우스가 아이콘·미리보기 어느 쪽에도 없으면 미리보기를 거둬요 (떠난 신호를 놓쳐도 남지 않게)
+            v = self.view
+            on_dock = v.isVisible() and QRect(v.geometry()).contains(pos)
+            if not on_dock and not pv.rect_global().contains(pos):
+                self.last_pv_out = getattr(self, "last_pv_out", None) or now
+                if now - self.last_pv_out > 0.25:
+                    pv.disappear(80)
+                    self.last_pv_out = None
+            else:
+                self.last_pv_out = None
 
     @safe
     def state(self):
@@ -986,6 +997,8 @@ class DockController(QObject):
         if not wins:
             return
         self.tip.disappear(40)
+        if self.drawer_open and not self.drawer_pinned and not self.drag:       # 서랍이 열려 있으면 미리보기가 서랍을 덮어 서랍 프로그램을 못 누르니, 서랍은 접어요 (고정해 둔 서랍은 그대로)
+            self.close_drawer()
         self.preview.show_windows(it["key"], it["name"], it["path"], wins, self._icon_anchor(it["key"]))
         self.thumbs.load([w["hwnd"] for w in wins if not w["minimized"] or self.conf().get("preview_minimized", True)])
 
@@ -1447,13 +1460,11 @@ class DockController(QObject):
                 m.addSeparator()
             else:
                 m.addAction(a[0], a[1])
-        self.in_menu = True
-        self.main.menu_open = True
+        self.in_menu = True                                         # 위젯의 menu_open 은 건드리지 않아요 (그걸 켜면 독 메뉴를 띄울 때 오른쪽 위젯까지 같이 떠요)
         try:
             m.exec(QPoint(int(gpos.x()), int(gpos.y())))
         finally:
             self.in_menu = False
-            self.main.menu_open = False
             self.last_near = time.monotonic()
 
     @safe
@@ -1475,20 +1486,29 @@ class DockController(QObject):
                 acts.append(("독에서 제거", lambda: self.remove_entry(e["id"])))
             else:
                 acts.append(("독에 고정", lambda: self.pin_item(it)))
+            acts.append(None)
+            acts.append(("독 설정", lambda: self.main.open_settings("독 기본")))
         elif kind == "tile" and hit[1] == "dl":
             acts.append(("다운로드 폴더 열기", self.open_downloads))
-            acts.append(None)
-            acts.append(("독 끄기", self.turn_off))
         elif kind == "tile" and hit[1] == "clock":
             acts.append(("달력 열기", self.toggle_clock))
             acts.append(("할 일 열기", self.open_clock_todo))
             on = bool((self.main.cfg.get("chime") or {}).get("on", True))
             acts.append(("정시 알림 끄기" if on else "정시 알림 켜기", self.toggle_chime))
-            acts.append(None)
-            acts.append(("독 끄기", self.turn_off))
         else:
+            pass
+        if kind != "icon":
+            acts.append(None)
+            acts.append(("독 설정", lambda: self.main.open_settings("독 기본")))
+            acts.append(("위젯 켜기" if not self.main.widget_on() else "위젯 끄기", self.main.toggle_widget))
             acts.append(("독 끄기", self.turn_off))
         self._run_menu(acts, gpos)
+
+    @safe
+    def status_context(self, gpos):
+        """상태 막대 오른쪽 클릭 메뉴 (독·위젯과 따로): 상태 막대 설정."""
+        self.close_popups()
+        self._run_menu([("상태 막대 설정", lambda: self.main.open_settings("상태 막대"))], gpos)
 
     def drawer_context(self, e, gpos):
         acts = [("열기", lambda: self.launch_entry(e)), ("독으로 옮기기", lambda: self.drawer_to_dock(e["id"])), None,

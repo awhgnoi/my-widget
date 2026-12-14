@@ -1373,6 +1373,8 @@ class StatusBar(GlassPopup):
         if e.button() == Qt.RightButton:
             if self._tile_at(pos) == 2 and self.on_open_volume:
                 self.on_open_volume()                       # 소리 칸 오른쪽 클릭: 마스터 볼륨 창 (음소거는 그 창의 스피커 단추)
+            else:
+                self.ctl.status_context(e.globalPosition())  # 그 밖의 자리: 상태 막대 메뉴 (설정)
             return
         if e.button() == Qt.LeftButton:
             self._press = {"g": e.globalPosition(), "moved": False}
