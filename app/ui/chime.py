@@ -3,7 +3,7 @@
 import math
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QRegion
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QRegion
 from PySide6.QtWidgets import QWidget
 
 import glass as GL
@@ -205,9 +205,21 @@ class ChimePopup(QWidget):
         p.setFont(make_font(round(12 * k)))
         p.drawText(QRectF(x, box.top() + 14 * k, box.width() - 40 * k, 18 * k), Qt.AlignLeft | Qt.AlignVCenter, self.title)
         p.setPen(main)
-        p.setFont(make_font(round(34 * k), True))
-        p.drawText(QRectF(x, box.top() + 32 * k, box.width() - 40 * k, 42 * k), Qt.AlignLeft | Qt.AlignVCenter,
-                   fmt_time(self.now.replace(second=0, microsecond=0), self.h24))
+        t = self.now.replace(second=0, microsecond=0)
+        big = make_font(round(34 * k), True)
+        trect = QRectF(x, box.top() + 32 * k, box.width() - 40 * k, 42 * k)
+        if self.h24:
+            p.setFont(big)
+            p.drawText(trect, Qt.AlignLeft | Qt.AlignVCenter, fmt_time(t, True))
+        else:                                                   # 오전/오후는 작게 앞에, 시각은 크게
+            ap = "오전" if t.hour < 12 else "오후"
+            small = make_font(round(17 * k), True)
+            p.setFont(small)
+            aw = QFontMetricsF(small).horizontalAdvance(ap) + 8 * k
+            p.drawText(QRectF(x, trect.top() + 4 * k, aw, trect.height()), Qt.AlignLeft | Qt.AlignVCenter, ap)
+            p.setFont(big)
+            p.drawText(QRectF(x + aw, trect.top(), trect.width() - aw, trect.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                       f"{t.hour % 12 or 12}:{t.minute:02d}")
         d = self.now
         p.setPen(sub)
         p.setFont(make_font(round(12 * k)))

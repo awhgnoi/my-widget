@@ -432,8 +432,15 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.chime_op.setValue(int(ch.get("bg_opacity", 94)))
         self.chime_shake = UI.Switch()
         self.chime_shake.setChecked(bool(ch.get("shake", True)))
-        self.todo_daily = UI.Switch()
-        self.todo_daily.setChecked(bool((self.ctl.cfg.get("todo") or {}).get("daily_reset", True)))
+        self.chime_fmt = QComboBox()
+        self.chime_fmt.addItem("오전/오후 (12시간)", "ampm")
+        self.chime_fmt.addItem("24시간", "h24")
+        self.chime_fmt.addItem("위젯 시계 설정을 따름", "follow")
+        self.chime_fmt.setCurrentIndex(max(0, self.chime_fmt.findData(ch.get("time_fmt", "ampm"))))
+        self.todo_keep = QSpinBox()
+        self.todo_keep.setRange(0, 30)
+        self.todo_keep.setSuffix(" 일")
+        self.todo_keep.setValue(int((self.ctl.cfg.get("todo") or {}).get("keep_days", 3)))
         self.chime_fade = QDoubleSpinBox()
         self.chime_fade.setRange(0.1, 5.0)
         self.chime_fade.setSingleStep(0.1)
@@ -443,8 +450,9 @@ class SettingsDialog(BackWhenInactive, QDialog):
         UI.row(f6, "정각마다 알림", self.sw_chime, "정각(예: 오후 3:00)이 되면 알림 상자가 화면 오른쪽 끝에서 상태 막대 위로 들어와 한 번 떨린 뒤, 정해 둔 시간이 지나면 서서히 사라져요.")
         UI.row(f6, "정해 둔 시간에도 알림", self.sw_times, "아래 목록에 넣은 시각(예: 12:30)에도 같은 알림을 띄워요.")
         UI.row(f6, "알림 시각 목록", trow, "시각을 고르고 '시간 추가'를 누르세요. 여러 개 넣을 수 있고, 저장하면 적용돼요.")
+        UI.row(f6, "시간 표시", self.chime_fmt, "알림에 보이는 시각의 모양이에요. 기본은 '오전 3:00'처럼 오전/오후가 앞에 붙어요.")
         UI.row(f6, "크기", self.chime_size, "알림 상자의 크기예요 (위젯 크기에 이 비율을 곱해요). 100%가 기본이에요.")
-        UI.row(f6, "할 일 매일 비우기", self.todo_daily, "자정이 지나 날이 바뀌면 할 일 목록을 비워요. 어제 목록은 todo_prev.json 에 하루치만 남아요. 메모는 비우지 않아요. 끄면 직접 지울 때까지 남아요.")
+        UI.row(f6, "지난 할 일 보관", self.todo_keep, "날짜가 지난 할 일은 완료(취소선)로 바뀌고, 이 날짜만큼 지나면 저절로 지워져요. 오늘과 앞으로의 할 일은 그대로 남고 날짜·시간 순으로 정렬돼요. 메모는 건드리지 않아요.")
         f6.addRow("", prev)
         lay.addLayout(f6)
         fold6 = UI.Fold()
@@ -858,9 +866,10 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.valign = QComboBox()
         self.valign.addItem("화면 세로 가운데", "center")
         self.valign.addItem("위쪽에 붙임 (아래 위쪽 여백만큼 띄움)", "top")
-        self.valign.currentIndexChanged.connect(lambda *_: self.mt.setEnabled(self.valign.currentData() == "top"))
+        self.valign.addItem("아래쪽에 붙임 (아래 여백만큼 띄움)", "bottom")
+        self.valign.currentIndexChanged.connect(lambda *_: self.mt.setEnabled(self.valign.currentData() in ("top", "bottom")))
         f.addRow("위젯 세로 위치", self.valign)
-        f.addRow("위쪽 여백(px)", self.mt)
+        f.addRow("위/아래 여백(px)", self.mt)
         UI.row(f, "크기 배율", g_box, "켜 두면 모니터를 바꿔도 위젯 크기(배율)가 그대로예요. 5% 단위로 바꾸거나 직접 입력하세요.")
         UI.row(f, "모니터별 배율", sc_box, "위 '같은 배율'을 끄면 이 모니터(해상도)만의 배율을 따로 정해요. 자동은 화면의 긴 쪽 ÷ 1920 이에요.")
         f.addRow("처음 보여줄 날씨 장소", self.dplace)
@@ -901,6 +910,9 @@ class SettingsDialog(BackWhenInactive, QDialog):
             sp.setRange(0, 2000)
             sp.setValue(int(v))
         UI.row(f2, "마우스 인식 띠 두께(px)", self.trig, "화면 옆 가장자리(위젯을 붙인 쪽)에서 이 두께만큼 마우스를 대면 나타나요. 세로 범위는 위젯 높이만큼이에요.")
+        self.sw_widget = UI.Switch()
+        self.sw_widget.setChecked(bool(c.get("widget_on", True)))
+        UI.row(f2, "위젯 켜기", self.sw_widget, "끄면 오른쪽(또는 왼쪽) 위젯과 흰색 안내 막대, 화면 모서리의 배터리 팝업이 나타나지 않아요. 독과 상태 막대는 그대로예요. 독 우클릭 메뉴에서도 켜고 끌 수 있어요.")
         self.sw_bar = UI.Switch()
         self.sw_bar.setChecked(bool(c.get("show_bar", True)))
         UI.row(f2, "화면 옆 흰색 안내 막대", self.sw_bar, "위젯을 열 때 마우스를 댈 자리를 흰색 막대로 항상 보여줘요. 클릭은 막대를 그대로 통과해요.")
@@ -951,8 +963,8 @@ class SettingsDialog(BackWhenInactive, QDialog):
         self.side.setCurrentIndex(1 if p.get("side") == "left" else 0)
         self.mr.setValue(int(p.get("margin_right", 20)))
         self.mt.setValue(int(p.get("margin_top", 40)))
-        self.valign.setCurrentIndex(1 if p.get("valign") == "top" else 0)
-        self.mt.setEnabled(self.valign.currentData() == "top")
+        self.valign.setCurrentIndex({"top": 1, "bottom": 2}.get(p.get("valign"), 0))
+        self.mt.setEnabled(self.valign.currentData() in ("top", "bottom"))
         sc = p.get("scale", "auto")
         auto = not isinstance(sc, (int, float)) or sc <= 0
         self.scale_auto.setChecked(auto)
@@ -1019,13 +1031,22 @@ class SettingsDialog(BackWhenInactive, QDialog):
         for it in self.chime_list.selectedItems():
             self.chime_list.takeItem(self.chime_list.row(it))
 
+    def select_page(self, label):
+        """왼쪽 목록에서 이름이 label 인 화면으로 이동해요 (독·상태 막대 우클릭 메뉴가 써요). 없으면 그대로 둬요."""
+        for r in range(self.nav.count()):
+            it = self.nav.item(r)
+            if it.text() == label and r in self._rows:
+                self.nav.setCurrentRow(r)
+                return True
+        return False
+
     def chime_conf(self):
         """설정창에 지금 입력된 알림 설정 (저장 전이어도 '미리 보기'에 쓰려고 따로 모아요)."""
         return {"on": self.sw_chime.isChecked(), "hold_sec": round(self.chime_hold.value(), 1),
                 "size_pct": self.chime_size.value(), "shake": self.chime_shake.isChecked(), "times_on": self.sw_times.isChecked(),
                 "times": [self.chime_list.item(i).text() for i in range(self.chime_list.count())],
                 "bg_color": self.chime_bg.value(), "text_color": self.chime_fg.value(), "bg_opacity": self.chime_op.value(),
-                "fade_ms": round(self.chime_fade.value() * 1000)}
+                "fade_ms": round(self.chime_fade.value() * 1000), "time_fmt": self.chime_fmt.currentData()}
 
     def collect(self):
         c = copy.deepcopy(self.ctl.cfg)          # 위젯별 설정창에서 바꾼 값을 덮어쓰지 않게 가장 최근 설정에서 시작해요
@@ -1037,7 +1058,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["page_on_show"] = self.page_pos.currentData()
         c["chime"] = {**DEFAULT_CONFIG["chime"], **(self.ctl.cfg.get("chime") or {}), **self.chime_conf()}
         c["dock"] = {**DEFAULT_CONFIG["dock"], **(self.ctl.cfg.get("dock") or {}), **self.dock_conf()}
-        c["todo"] = {**DEFAULT_CONFIG["todo"], **(self.ctl.cfg.get("todo") or {}), "daily_reset": self.todo_daily.isChecked()}
+        c["todo"] = {**DEFAULT_CONFIG["todo"], **(self.ctl.cfg.get("todo") or {}), "keep_days": self.todo_keep.value()}
         c["hover"] = self.hv_conf()
         c["airpods"] = {**DEFAULT_CONFIG["airpods"], **(self.ctl.cfg.get("airpods") or {}), **self.ap_conf()}
         c["suppress"] = {"fullscreen": self.sw_full_screen.isChecked(), "maximized": self.sw_maximized.isChecked(),
@@ -1052,6 +1073,7 @@ class SettingsDialog(BackWhenInactive, QDialog):
         c["profiles"] = profs
         c["same_scale"], c["scale_pct"] = self.same_scale.isChecked(), self.scale_g.value()
         c["show_bar"] = self.sw_bar.isChecked()
+        c["widget_on"] = self.sw_widget.isChecked()
         c["bar_gap"], c["bar_shift"] = self.bar_gap.value(), self.bar_shift.value()
         c["auto_update"] = self.sw_upd.isChecked()
         c["update_repo"] = self.upd_repo.text().strip()

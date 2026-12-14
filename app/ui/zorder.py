@@ -81,6 +81,10 @@ class BackWhenInactive:
 
     def _z_click_check(self):
         """창이 활성이 되지 못해도(윈도우가 포커스를 안 줄 때) 창 밖을 누르면 닫히도록, 마우스 왼쪽 버튼을 직접 지켜봐요."""
+        now = time.monotonic()
+        if self.isVisible() and getattr(self, "_z_front", None) and now - getattr(self, "_z_bump", 0.0) > 0.4:
+            self._z_bump = now
+            self._z_hook(self, True)                    # 독·위젯·상태창이 나중에 '항상 위'로 올라와도 설정창이 그 뒤로 가지 않게, 이 창을 맨 앞 층의 맨 위로 다시 올려요
         down = self._z_down()
         edge = down and not self._z_was_down
         self._z_was_down = down

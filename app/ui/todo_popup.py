@@ -13,6 +13,7 @@ from theme import T
 from vbase import font, with_alpha
 from datetime import datetime, timedelta
 
+import todo_store
 from v_todo import LINE_H, draw_time_panel, draw_todo
 
 PX = 12.5
@@ -83,6 +84,7 @@ class TodoPopup(QWidget):
         self.t = 0.0
         self.edit = None                                       # (번호 또는 None=새 항목)
         self.edit_time = None                                  # 입력 중인 항목의 알림 시간 "HH:MM" 또는 None
+        self.edit_date = None                                  # 입력 중인 항목의 날짜 "YYYY-MM-DD" (할 일 면에서만)
         self.ed = None
         self.closing = False
         self._was_active = False
@@ -163,6 +165,7 @@ class TodoPopup(QWidget):
         self.edit = idx
         text = "" if idx is None else self.items[idx]["text"]
         self.edit_time = (default_time() if self.timed else None) if idx is None else self.items[idx].get("time")
+        self.edit_date = (todo_store.today_str() if idx is None else (self.items[idx].get("date") or todo_store.today_str())) if self.timed else None
         self.ed = _Editor(self, self.close_now)
         self.ed.setPlainText(text)
         self.ed.setFont(font(PX * self.k))
@@ -202,31 +205,41 @@ class TodoPopup(QWidget):
         self.ed.deleteLater()
         self.ed, self.edit = None, None
         tm, self.edit_time = self.edit_time, None
+        dt, self.edit_date = self.edit_date, None
         if idx is None:
             if text.strip():
                 it = {"text": text, "done": False}
                 if tm:
                     it["time"] = tm
+                if dt:
+                    it["date"] = dt
                 self.items.append(it)
         elif 0 <= idx < len(self.items):
             if text.strip():
                 it = self.items[idx]
                 it["text"] = text
-                if tm != it.get("time"):                       # 시간을 바꾸면 '오늘 알림 보냄' 표시도 새로 시작해요
+                if tm != it.get("time") or (dt and dt != it.get("date")):    # 시간·날짜를 바꾸면 '알림 보냄' 표시도 새로 시작해요
                     it.pop("alerted", None)
+                if dt:
+                    old_d = it.get("date")
+                    it["date"] = dt
+                    if old_d and old_d < todo_store.today_str() <= dt:      # 지난 날짜(자동 완료)의 일을 오늘·앞날로 옮기면 다시 할 일로
+                        it["done"] = False
                 if tm:
                     it["time"] = tm
                 else:
                     it.pop("time", None)
             else:
                 del self.items[idx]
+        if self.timed:                                                # 날짜 → 시간 순으로 자리를 잡아요 (같은 날·시간은 넣은 순서 그대로)
+            todo_store.sort_items(self.items, todo_store.today_str())
         self.on_change()
         self.update()
 
     def _edit_state(self):
         if self.edit is None and self.ed is None:
             return None
-        return (self.edit, self.ed.toPlainText() if self.ed else "", self.edit_time)
+        return (self.edit, self.ed.toPlainText() if self.ed else "", self.edit_time, self.edit_date)
 
     def _place_editor(self):
         if not self.ed:
@@ -279,7 +292,7 @@ class TodoPopup(QWidget):
         if self.ed is not None and self.timed:
             self.hits[:0] = []                                   # (패널 칸이 목록 칸보다 먼저 눌리도록 앞에 넣어요)
             panel = []
-            draw_time_panel(p, w, h, self.edit_time, panel)
+            draw_time_panel(p, w, h, self.edit_time, panel, self.edit_date)
             self.hits[:0] = panel
         if self.ed is not None and self.rects.get("edit") is not None:
             self._place_editor()
@@ -297,7 +310,7 @@ class TodoPopup(QWidget):
         if e.button() != Qt.LeftButton or self.closing:
             return
         name = self._hit(e.position())
-        if isinstance(name, tuple) and name[0] in ("th", "tm", "chip", "tclear"):
+        if isinstance(name, tuple) and name[0] in ("th", "tm", "chip", "tclear", "dd", "dchip"):
             self.time_action(name[0], name[1])
             return
         if isinstance(name, tuple) and name[0] == "tab":
@@ -322,6 +335,17 @@ class TodoPopup(QWidget):
         """알림 시간 바꾸기: 시(±1시간), 분(±5분), +n분(지금부터), 지우기."""
         if self.ed is None:
             return
+        if kind in ("dd", "dchip"):                                    # 날짜: dd = ±1일 (가운데 누르면 오늘), dchip = 오늘로부터 n일 뒤
+            today = todo_store.today_str()
+            cur = self.edit_date or today
+            if kind == "dchip":
+                self.edit_date = todo_store.shift_date(today, int(v))
+            elif int(v) == 0:
+                self.edit_date = today
+            else:
+                self.edit_date = todo_store.shift_date(cur, int(v))
+            self.update()
+            return
         if kind == "tclear":
             self.edit_time = None
         elif kind == "chip":
@@ -338,7 +362,7 @@ class TodoPopup(QWidget):
 
     def wheelEvent(self, e):
         name = self._hit(e.position())
-        if isinstance(name, tuple) and name[0] in ("th", "tm"):
+        if isinstance(name, tuple) and name[0] in ("th", "tm", "dd"):
             self.time_action(name[0], 1 if e.angleDelta().y() > 0 else -1)
         e.accept()
 
