@@ -139,6 +139,7 @@ class DockController(QObject):
         self.music_pop = None                                                            # 상태 막대 소리 칸을 왼쪽 클릭하면 뜨는 음악 조절 창
         self.flip = False                                                                # 독이 화면 위쪽이라 위아래를 뒤집어 쓰는 중인가
         self._mv = None                                                                  # 독·상태 막대를 끌어 옮기는 중의 정보
+        self._tray_hold = 0.0                    # 트레이를 여는 동안(숨겨진 아이콘 창이 앞에 있는 동안)은 '앞 창이 바뀜'으로 독을 올리지 않아요: 이 시각까지
         self._tray_t = 0.0
         self._win_down_t, self._win_tap_t, self._win_long_done = 0.0, 0.0, False         # 윈도우 키: 누른 시각, 마지막으로 짧게 누른 시각, 길게 눌러 이미 검색창을 열었는가
         self._wa_gap_last = None                                                         # 작업 영역이 모니터보다 줄어 있던 정도 (바뀔 때만 widget.log 에 남겨요)
@@ -161,7 +162,7 @@ class DockController(QObject):
         self.view = DockView(self)
         self.tip, self.preview, self.dl, self.drawer = TipLabel(self), PreviewPanel(self), DownloadStrip(self), DrawerPanel(self)
         self.status = StatusBar(self, on_mute=lambda: self.main.vol.toggle_mute(), on_volume=lambda p: self.main.vol.set_percent(p),
-                               on_open_volume=self.toggle_volume, on_open_music=self.toggle_music, on_tray=self.open_tray)   # 상태 막대 (날씨·배터리·소리·트레이)
+                               on_open_volume=self.toggle_volume, on_open_music=self.toggle_music, on_tray=self.open_tray, on_battery=self.toggle_battery)   # 상태 막대 (날씨·배터리·소리·트레이)
         self.thumbs = ThumbLoader()
         self._snap_t = 0.0
         self.thumbs.ready.connect(self.on_thumb)
@@ -746,6 +747,10 @@ class DockController(QObject):
             fi = W.fg_info(dock_hwnd, with_exe=False)
             if fi.get("hwnd") and not fi.get("mine") and not fi.get("shell"):
                 self.thumbs.snap(fi["hwnd"])
+        if self._tray_hold:                                # 트레이 열기: Win+B 로 작업 표시줄·숨겨진 아이콘 창이 앞에 오는 동안 앞 창 판정을 그대로 둬요 (독이 같이 올라오지 않게)
+            if now < self._tray_hold or (now < self._tray_hold + 20.0 and W.find_tray_flyout() is not None):
+                return
+            self._tray_hold = 0.0
         cov = W.fg_covering(dock_hwnd, tiled=bool(self.conf().get("hide_tiled", True)))
         if cov is None:
             return                                         # 앞 창을 못 읽은 순간에는 판정을 바꾸지 않아요 (독이 괜히 올라오지 않게)
@@ -1129,8 +1134,12 @@ class DockController(QObject):
             return
         token = object()
         self._memo_token = token
+        tabs = [{"title": "메모", "items": self.memo_items, "on_change": self._memo_changed, "timed": False, "bullet": "dot"},
+                {"title": "할 일", "items": self.main.todo_items, "on_change": self.main.todo_changed, "timed": True, "bullet": "circle"}]
         self.memo_pop = TodoPopup(self.main, self._tile_global("memo").toRect(), self.memo_items, self._memo_changed, False,
-                                  on_closed=lambda: self._editor_closed("memo", token), title="메모", timed=False, bullet="dot", place=self._popup_side(self._tile_global("memo")))
+                                  on_closed=lambda: self._editor_closed("memo", token), title="메모", timed=False, bullet="dot",
+                                  place=self._popup_side(self._tile_global("memo")), tabs=tabs, tab=getattr(self, "_memo_tab", 0),
+                                  on_tab=lambda i: setattr(self, "_memo_tab", i))
 
     def _memo_changed(self):
         todo_store.save(self.memo_items, S.MEMO_FILE)
@@ -1289,6 +1298,19 @@ class DockController(QObject):
             self.music_pop = None
 
     @safe
+    def toggle_battery(self):
+        """상태 막대의 배터리 칸을 누르면 배터리 위젯(오른쪽 아래 팝업)을 상태 막대 옆에 띄워요. 떠 있으면 닫아요."""
+        hv = getattr(self.main, "hovers", {}).get("bt")
+        if hv is None:
+            return
+        if hv.on:
+            hv.disappear()
+            return
+        self.close_editors()
+        hv.appear_at(self._status_anchor(), grace=4.0)
+        self.last_near = time.monotonic()
+
+    @safe
     def open_tray(self):
         """윈도우의 '숨겨진 아이콘' 창을 열어요 (Win+B 로 알림 영역에 가서 Enter). 작업 표시줄이 앞으로 오지 않으면 Enter 는 보내지 않아요."""
         if not W.IS_WIN:
@@ -1298,6 +1320,7 @@ class DockController(QObject):
         if now - self._tray_t < 1.0:
             return
         self._tray_t = now
+        self._tray_hold = now + 3.0                                     # 독이 같이 올라오지 않게 앞 창 판정을 잠시 멈춰요 (숨겨진 아이콘 창이 닫힐 때까지)
         self.close_editors()
         W.note_user_event(10.0)                                          # Win+B 로 작업 표시줄이 잠깐 뜨는 것은 '계속 다시 뜸'으로 세지 않아요
         W.send_win_b()
@@ -1314,7 +1337,7 @@ class DockController(QObject):
             self.note("트레이 열기: 알림 영역으로 이동해 Enter 보냄")
         else:
             self.note(f"트레이 열기: 작업 표시줄이 앞으로 오지 않아 Enter 를 보내지 않음 (앞 창 종류 {cls or '읽지 못함'})")
-        QTimer.singleShot(120, lambda: self._tray_place(1))
+        QTimer.singleShot(15, lambda: self._tray_place(1))               # 창이 뜨는 즉시 옮기려고 아주 짧은 간격으로 살펴요 (원래 자리에서 보였다가 올라가는 움직임을 줄이려고)
 
     def _tray_target(self, fl):
         """숨겨진 아이콘 창 fl=(hwnd, 사각형) 이 놓일 왼쪽 위 자리 (윈도우 화면 좌표). 상태 막대가 없으면 None. 상태 막대의 ^ 단추 바로 위(막대가 위쪽이면 아래)에 조금 띄워서 놓아요."""
@@ -1341,8 +1364,8 @@ class DockController(QObject):
             if fl is None:
                 if seen:
                     return                                                 # 열렸다가 닫힘: 할 일 없음
-                if n < 8:
-                    QTimer.singleShot(120, lambda: self._tray_place(n + 1))
+                if n < 100:                                                # 15ms 간격 × 100 = 최대 1.5초 기다려요
+                    QTimer.singleShot(15, lambda: self._tray_place(n + 1))
                 else:
                     self.note("트레이 열기: 숨겨진 아이콘 창이 열리지 않음")
                     self.toast("트레이를 열지 못했어요")
@@ -1356,10 +1379,23 @@ class DockController(QObject):
             if (fl[1][0], fl[1][1]) != (x, y):
                 ok = W.move_window(fl[0], x, y)
                 self.note(f"트레이 창 옮김: {fl[1][0]},{fl[1][1]} → {x},{y} ({'성공' if ok else '윈도우가 거부함'})")
-                if n < 14:                                                  # 창이 열리는 움직임이 끝난 뒤에 제자리로 돌아가 있으면 한 번 더 옮겨요
-                    QTimer.singleShot(160, lambda: self._tray_place(n + 3, True))
+                QTimer.singleShot(40, lambda: self._tray_settle(0))          # 창이 열리는 움직임이 끝난 뒤에 제자리로 돌아가 있으면 다시 옮겨요
         except Exception:                                                    # noqa: BLE001
             self.note("트레이 창 옮기기 중 오류")
+            traceback.print_exc()
+
+    def _tray_settle(self, k):
+        """옮긴 뒤 윈도우가 창을 원래 자리로 되돌리는지 잠시 지켜보다가, 되돌렸으면 다시 옮겨요 (처음엔 촘촘히, 나중엔 느슨하게)."""
+        try:
+            fl = W.find_tray_flyout()
+            if fl is None:
+                return
+            pos = self._tray_target(fl)
+            if pos is not None and (fl[1][0], fl[1][1]) != pos:
+                W.move_window(fl[0], pos[0], pos[1])
+            if k < 20:
+                QTimer.singleShot(40 if k < 10 else 150, lambda: self._tray_settle(k + 1))
+        except Exception:                                                    # noqa: BLE001
             traceback.print_exc()
 
     @safe
@@ -1545,10 +1581,15 @@ class DockController(QObject):
         d["over_drawer"] = over
         d["removing"] = not zone.contains(p) and not over
         self.ghost.set_removing(d["removing"])
-        if self.drawer.drag_over != over:
-            self.drawer.drag_over = over
+        reorder = d["src"] == "drawer" and over_panel                   # 서랍 안의 프로그램을 서랍 위에서 끌면: 순서 바꾸기 (다른 칸이 비켜 줘요)
+        if reorder:
+            self.drawer.drag_hold(d["id"], p.x())
+        else:
+            self.drawer.drag_release()
+        if self.drawer.drag_over != (over and not reorder):
+            self.drawer.drag_over = over and not reorder
             self.drawer.update()
-            if over:
+            if over and not reorder:
                 self.tip.show_text("여기에 놓으면 서랍에 들어가요", self.drawer.rect_global(), 8)
             else:
                 self.tip.disappear(60)
@@ -1565,12 +1606,20 @@ class DockController(QObject):
             g.hide()
             g.deleteLater()
         self.drawer.drag_over = False
+        at = self.drawer.dslot                                          # 서랍 안에서 놓을 자리 (빈칸을 없애기 전에 읽어 둬요)
+        if not (d and d["over_drawer"] and d["src"] == "drawer" and at is not None):
+            self.drawer.drag_release()
         self.last_near = time.monotonic()
         if not d:
             return
         e, changed = d["entry"], False
         if d["over_drawer"]:
-            changed = self.data.to_drawer(e["id"])
+            if d["src"] == "drawer" and at is not None:
+                gx = gp.x() if hasattr(gp, "x") else gp
+                self.drawer.drag_release(gx)                            # 놓은 자리에서 칸으로 미끄러져 들어가요
+                changed = self.data.to_drawer(e["id"], at)
+            else:
+                changed = self.data.to_drawer(e["id"])
         elif d["removing"]:
             changed = self.data.remove(e["id"])
             if changed:

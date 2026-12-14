@@ -405,6 +405,12 @@ class DrawerPanel(GlassPopup):
         self.press = None
         self.add = None
         self.drag_over = False                              # 독의 아이콘을 끌어서 이 위에 올려 둔 상태
+        self.drag_id = None                                 # 서랍 안에서 끌고 있는 프로그램의 id (순서 바꾸는 중일 때만)
+        self.dslot = None                                   # 그 프로그램을 지금 놓으면 들어갈 서랍 안 자리 번호
+        self.cur = {}                                       # 프로그램 id → 지금 그려지는 칸 위치(소수 칸 번호): 목표 칸으로 미끄러져 가요
+        self._tm = QTimer(self)
+        self._tm.setInterval(16)
+        self._tm.timeout.connect(self._glide)
 
     @classmethod
     def height_u(cls, n_entries):
@@ -422,6 +428,8 @@ class DrawerPanel(GlassPopup):
         self.radius = min(GL.R_POP, self.height_u(len(entries)) / 2.0) * ue
         self.entries = list(entries)
         self.add = add
+        for k in [k for k in self.cur if k not in {x["id"] for x in self.entries}]:
+            del self.cur[k]                                          # 사라진 프로그램의 위치는 버려요 (남은 것은 새 자리로 미끄러져요)
         n = max(1, len(self.entries) + (1 if add else 0))
         self.resize_content(self.width_u(n, not self.entries) * ue, self.height_u(len(self.entries)) * ue)
         scr = self.ctl.screen_rect()
@@ -442,6 +450,70 @@ class DrawerPanel(GlassPopup):
         extra = self.HINT if not self.entries else 0.0
         y0 = (self.ch / ue - extra - self.CELL) / 2.0
         return QRectF(self.sh + (x0 + i * (self.CELL + self.GAP_)) * ue, self.sh + y0 * ue, self.CELL * ue, self.CELL * ue)
+
+    # --- 끌어서 순서 바꾸기 (다른 칸이 비켜 주며 미끄러져요) ---
+    def _target(self, i, e):
+        """칸 i 의 프로그램 e 가 가야 할 칸 번호: 끌고 있으면 빈칸(dslot)이 생겨 뒤의 칸들이 한 칸씩 밀려요."""
+        if self.drag_id is None or self.dslot is None:
+            return float(i)
+        if e["id"] == self.drag_id:
+            return float(self.dslot)
+        k = sum(1 for x in self.entries[:i] if x["id"] != self.drag_id)
+        return float(k if k < self.dslot else k + 1)
+
+    def _glide(self):
+        moving = False
+        for i, e in enumerate(self.entries):
+            t = self._target(i, e)
+            c = self.cur.get(e["id"], t)
+            if abs(t - c) < 0.004:
+                c = t
+            else:
+                c += (t - c) * 0.30
+                moving = True
+            self.cur[e["id"]] = c
+        self.update()
+        if not moving:
+            self._tm.stop()
+
+    def _kick(self):
+        if not self._tm.isActive():
+            self._tm.start()
+
+    def slot_for(self, gx):
+        """화면 x(gx)에서 놓으면 들어갈 자리: 가장 가까운 칸의 번호 (끌고 있는 칸도 한 칸으로 세요)."""
+        n = len(self.entries)
+        if n <= 0:
+            return 0
+        lx = gx - self.x()
+        best, bd = 0, None
+        for i in range(n):
+            d = abs(self.cell(i).center().x() - lx)
+            if bd is None or d < bd:
+                best, bd = i, d
+        return best
+
+    def drag_hold(self, id_, gx):
+        """서랍 안에서 프로그램을 끌고 있을 때 불러요: 놓일 자리를 정하고 다른 칸들이 비켜 가게 해요."""
+        if id_ not in {x["id"] for x in self.entries}:
+            return
+        slot = self.slot_for(gx)
+        if self.drag_id != id_ or self.dslot != slot:
+            self.drag_id, self.dslot = id_, slot
+            self._kick()
+            self.update()
+
+    def drag_release(self, gx=None):
+        """끌기가 끝났거나 서랍 밖으로 나갔을 때: 빈칸을 없애요. gx 를 주면 놓은 자리에서 칸으로 미끄러져 들어가요."""
+        if self.drag_id is None:
+            return
+        if gx is not None and self.drag_id in self.cur and self.entries:
+            c0 = self.cell(0)
+            step = (self.CELL + self.GAP_) * self.ue
+            self.cur[self.drag_id] = (gx - self.x() - c0.center().x()) / step      # 놓은 자리(소수 칸 번호)에서 출발
+        self.drag_id, self.dslot = None, None
+        self._kick()
+        self.update()
 
     def cell_global(self, i):
         """이름표를 띄울 기준: 그 칸의 가로, 서랍 전체의 세로 (이름표가 서랍 바깥쪽 가장자리에 떠요)."""
@@ -465,7 +537,13 @@ class DrawerPanel(GlassPopup):
             p.drawLine(QPointF(c.center().x() - 7 * ue, c.center().y()), QPointF(c.center().x() + 7 * ue, c.center().y()))
             p.drawLine(QPointF(c.center().x(), c.center().y() - 7 * ue), QPointF(c.center().x(), c.center().y() + 7 * ue))
         for i, e in enumerate(self.entries):
-            c = self.cell(i)
+            if self.drag_id is not None and e["id"] == self.drag_id and self.dslot is not None:
+                c = self.cell(self.dslot)                                 # 끌고 있는 칸: 놓일 자리에 점선 빈칸 (아이콘은 마우스를 따라다녀요)
+                p.setPen(QPen(P["accent"], 1.6 * ue, Qt.DashLine))
+                p.setBrush(P["card"])
+                p.drawRoundedRect(c, 11 * ue, 11 * ue)
+                continue
+            c = self.cell(self.cur.get(e["id"], float(i)))
             if self.hot == i:
                 p.setPen(Qt.NoPen)
                 p.setBrush(P["card_hot"])
@@ -1147,10 +1225,10 @@ class StatusBar(GlassPopup):
     H, PAD, GAP = 40.0, 8.0, 2.0
     ICON_W, MIN_W, TRAY_W = 38.0, 54.0, 30.0                       # 아이콘 칸 너비, 칸 최소 너비, 트레이 단추 너비 (단위)
 
-    def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None, on_open_music=None, on_tray=None):
+    def __init__(self, ctl, on_mute=None, on_volume=None, on_open_volume=None, on_open_music=None, on_tray=None, on_battery=None):
         super().__init__(ctl)
         self.on_mute, self.on_volume, self.on_open_volume = on_mute, on_volume, on_open_volume
-        self.on_open_music, self.on_tray = on_open_music, on_tray
+        self.on_open_music, self.on_tray, self.on_battery = on_open_music, on_tray, on_battery
         self.tray = True
         self._press = None
         self.ue_last = 0.0
@@ -1327,6 +1405,8 @@ class StatusBar(GlassPopup):
                 self.on_open_volume()
             elif self.on_mute:
                 self.on_mute()
+        elif t == 1 and self.on_battery:                    # 배터리 칸: 배터리 위젯(블루투스 기기 배터리)
+            self.on_battery()
         elif t == 3 and self.on_tray:
             self.on_tray()
 

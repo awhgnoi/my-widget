@@ -291,7 +291,7 @@ class DockView(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(with_alpha(P["dot"], 255 * max(0.0, min(1.0, st["a"]))))
             for j in range(n_dot):
-                p.drawEllipse(QPointF(x0 + (st["x"] if st["x"] is not None else L["icons"][i][0]) + base / 2.0 + (j - (n_dot - 1) / 2.0) * 2 * gap, ys), dr, dr)
+                p.drawEllipse(QPointF(cx + (j - (n_dot - 1) / 2.0) * 2 * gap, ys), dr, dr)    # 점의 가운데 = 아이콘(확대된 크기) 가운데 cx
 
     def _tile(self, p, P, name, r):
         ue = self.ue
